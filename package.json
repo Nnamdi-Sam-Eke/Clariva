@@ -7,19 +7,26 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:emulators": "firebase emulators:exec --project clariva-rules-tests --only auth,firestore,functions,storage \"vitest run --config vitest.emulator.config.js\""
   },
   "dependencies": {
+    "firebase": "^11.0.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
+    "@firebase/rules-unit-testing": "^4.0.1",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
     "@testing-library/user-event": "^14.6.7",
     "@vitejs/plugin-react": "^4.3.1",
+    "firebase-tools": "^15.34.2",
     "jsdom": "^29.1.1",
     "vite": "^6.4.3",
     "vitest": "^4.1.11"
+  },
+  "engines": {
+    "node": ">=18"
   }
 }

@@ -36,7 +36,10 @@ export const OWNERS = [
 
 export const AGENTS = [
   { id: 'A1', name: 'Sam Adeyemi', role: 'Lead Agent' },
-  { id: 'A2', name: 'Tolu Bankole', role: 'Field Agent' }
+  { id: 'A2', name: 'Tolu Bankole', role: 'Field Agent' },
+  // Subagents are stored alongside normal agents. They appear as regular agents
+  // to clients, field staff and other agents. The isSubagent + linkedOwnerId
+  // fields are only used for internal branding when the owner is operating as one.
 ];
 
 export const FIELD_STAFF = [
@@ -111,13 +114,16 @@ export const NAV_CONFIG = {
       { view: 'agent-owner-hub', icon: 'user', text: 'Owner Hub' },
     ] },
     { label: 'Manage', items: [
-      { view: 'stub', icon: 'layers', text: 'Channels' },
+      { view: 'listing-import', icon: 'layers', text: 'Import listings' },
       { view: 'stub', icon: 'tag', text: 'Pricing' },
       { view: 'stub', icon: 'dollar', text: 'Financials' },
     ] },
     { label: 'Insights', items: [{ view: 'stub', icon: 'chart', text: 'Reports' }] },
     { label: 'Automate', items: [{ view: 'stub', icon: 'zap', text: 'Automations' }] },
-    { label: 'System', items: [{ view: 'stub', icon: 'gear', text: 'Settings' }] },
+    { label: 'System', items: [
+      { view: 'notif-settings', icon: 'gear', text: 'Notifications' },
+      { view: 'stub', icon: 'gear', text: 'Settings' },
+    ] },
   ],
   owner: [
     { label: 'Your Portfolio', items: [
@@ -129,9 +135,15 @@ export const NAV_CONFIG = {
       { view: 'owner-reports', icon: 'chart', text: 'Reports' },
     ] },
     { label: 'Team', items: [
+      { view: 'owner-tasks', icon: 'check', text: 'Tasks' },
+      { view: 'owner-onsite-chat', icon: 'msg', text: 'On-site chat' },
       { view: 'owner-notices', icon: 'msg', text: 'Notices' },
       { view: 'owner-job-updates', icon: 'check', text: 'Job updates' },
       { view: 'owner-agent-hub', icon: 'user', text: 'Agent Hub' },
+    ] },
+    { label: 'Tools', items: [
+      { view: 'listing-import', icon: 'layers', text: 'Import listings' },
+      { view: 'notif-settings', icon: 'gear', text: 'Notifications' },
     ] },
   ],
   client: [
@@ -141,6 +153,8 @@ export const NAV_CONFIG = {
       { view: 'client-calendar', icon: 'cal', text: 'Calendar' },
       { view: 'client-messages', icon: 'msg', text: 'Messages' },
       { view: 'client-explore', icon: 'home2', text: 'Explore Stays' },
+      { view: 'client-saved', icon: 'book', text: 'Saved' },
+      { view: 'notif-settings', icon: 'gear', text: 'Notification settings' },
     ] },
   ],
   field: [

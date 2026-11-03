@@ -54,7 +54,19 @@ export default function CalendarView({
             onClick={() => onChangeStartDate((date) => addDays(date, CAL_DAYS))}
           >›</button>
         </div>
-        <span className="range" aria-live="polite">{formatRange(startDate, CAL_DAYS)}</span>
+        <div className="cal-toolbar-range">
+          <span className="range" aria-live="polite">{formatRange(startDate, CAL_DAYS)}</span>
+          <span className="cal-toolbar-caption">{mode === 'client' ? 'Availability calendar' : `${subset.length} ${subset.length === 1 ? 'property' : 'properties'} · 28-day view`}</span>
+        </div>
+        <button
+          type="button"
+          className="cal-today"
+          onClick={() => onChangeStartDate(() => {
+            const today = new Date();
+            today.setHours(0, 0, 0, 0);
+            return today;
+          })}
+        >Today</button>
       </div>
       <div className="cal-filters" aria-label="Calendar filters">
         <label>Property

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense } from 'react';
 import {
   AGENTS,
   BRAND_TAG,
@@ -20,18 +21,34 @@ import {
 import Icon from './components/Icon';
 import Sidebar from './components/Sidebar';
 import TopBar from './components/TopBar';
-import DashboardView from './components/DashboardView';
-import CalendarView from './components/CalendarView';
+const DashboardView = lazy(() => import('./components/DashboardView'));
+const CalendarView = lazy(() => import('./components/CalendarView'));
 import Drawer from './components/Drawer';
-import AgentViews from './views/AgentViews';
-import OwnerViews from './views/OwnerViews';
-import ClientViews from './views/ClientViews';
-import FieldViews from './views/FieldViews';
+const AgentViews = lazy(() => import('./views/AgentViews'));
+const OwnerViews = lazy(() => import('./views/OwnerViews'));
+const ClientViews = lazy(() => import('./views/ClientViews'));
+const FieldViews = lazy(() => import('./views/FieldViews'));
+import ProfileView from './views/ProfileView';
+const ListingImportView = lazy(() => import('./components/ListingImportView'));
+const NotifSettingsView = lazy(() => import('./components/NotifSettingsView'));
 import { createInitialConversations, isConversationArray } from './state/conversations';
 import { isRecordArray, usePersistentState } from './state/persistence';
-import { useReservations } from './state/reservations';
+import { useWorkspaceData } from './state/workspaceData';
+import { optimizeImage } from './lib/images';
+import AuthScreen from './components/AuthScreen';
+import { watchAuth, signOut } from './lib/auth';
+import {
+  findUserByProfileId,
+  markConversationRead as markFirestoreConversationRead,
+  sendConversationMessage,
+  uploadDataUrl,
+  upsertUserProfile,
+  watchUserProfile,
+  watchConversations,
+} from './lib/firestoreApi';
 
 const INITIAL_ROLE = 'agent';
+const isTestEnv = typeof import.meta !== 'undefined' && import.meta.env?.MODE === 'test';
 
 function dayIndex(dateStr) {
   const d = new Date(`${dateStr}T00:00:00`);
@@ -71,33 +88,6 @@ function ownerLabel(listing) {
   }
 
   return listing.ownerName ? `${listing.ownerName} (no Clariva account)` : 'No owner account — managed directly by agent';
-}
-
-function isListingArray(value) {
-  return isRecordArray(value) && value.every((listing) => (
-    typeof listing.id === 'string'
-    && typeof listing.name === 'string'
-    && typeof listing.type === 'string'
-    && Number.isFinite(listing.rate)
-    && typeof listing.agentId === 'string'
-    && Array.isArray(listing.photos)
-    && listing.photos.every((photo) => (
-      photo !== null
-      && typeof photo === 'object'
-      && typeof photo.type === 'string'
-      && (photo.src === undefined || typeof photo.src === 'string')
-      && (photo.label === undefined || typeof photo.label === 'string')
-    ))
-    && (listing.amenities === undefined || (
-      Array.isArray(listing.amenities) && listing.amenities.every((amenity) => typeof amenity === 'string')
-    ))
-    && (listing.guestGuide === undefined || (
-      listing.guestGuide !== null
-      && typeof listing.guestGuide === 'object'
-      && ['checkIn', 'checkOut', 'wifiName', 'wifiPassword', 'instructions', 'houseRules', 'localTips']
-        .every((key) => listing.guestGuide[key] === undefined || typeof listing.guestGuide[key] === 'string')
-    ))
-  ));
 }
 
 function isReviewArray(value) {
@@ -163,12 +153,102 @@ function isNoticeArray(value) {
   ));
 }
 
+function isProfileRecordMap(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    && Object.values(value).every((profile) => (
+      profile !== null
+      && typeof profile === 'object'
+      && (profile.name === undefined || typeof profile.name === 'string')
+      && (profile.bio === undefined || typeof profile.bio === 'string')
+      && (profile.location === undefined || typeof profile.location === 'string')
+      && (profile.photoURL === undefined || typeof profile.photoURL === 'string')
+      && (profile.listingIds === undefined || (
+        Array.isArray(profile.listingIds) && profile.listingIds.every((id) => typeof id === 'string')
+      ))
+    ));
+}
+
 function App() {
   const [currentRole, setCurrentRole] = useState(INITIAL_ROLE);
   const [currentOwner, setCurrentOwner] = useState('O1');
   const [currentGuestClient, setCurrentGuestClient] = useState('G1');
   const [currentAgent, setCurrentAgent] = useState('A1');
   const [currentStaff, setCurrentStaff] = useState('F1');
+
+  const [bookmarks, setBookmarks] = useState(() => {
+    try {
+      const raw = window.localStorage.getItem('clariva.bookmarks.v1');
+      if (raw) {
+        const p = JSON.parse(raw);
+        if (Array.isArray(p)) return p;
+      }
+    } catch (e) {}
+    return [];
+  });
+  useEffect(() => {
+    try { window.localStorage.setItem('clariva.bookmarks.v1', JSON.stringify(bookmarks)); } catch (e) {}
+  }, [bookmarks]);
+
+  const [ownerTasks, setOwnerTasks] = useState(() => {
+    try {
+      const raw = window.localStorage.getItem('clariva.owner-tasks.v1');
+      if (raw) {
+        const p = JSON.parse(raw);
+        if (Array.isArray(p)) return p;
+      }
+    } catch (e) {}
+    return [];
+  });
+  useEffect(() => {
+    try { window.localStorage.setItem('clariva.owner-tasks.v1', JSON.stringify(ownerTasks)); } catch (e) {}
+  }, [ownerTasks]);
+
+  const [notifPrefs, setNotifPrefs] = useState(() => {
+    try {
+      const raw = window.localStorage.getItem('clariva.notif-prefs.v1');
+      if (raw) return { messages: true, tasks: true, calendar: true, desktop: true, mobile: true, ...JSON.parse(raw) };
+    } catch (e) {}
+    return { messages: true, tasks: true, calendar: true, desktop: true, mobile: true };
+  });
+  useEffect(() => {
+    try { window.localStorage.setItem('clariva.notif-prefs.v1', JSON.stringify(notifPrefs)); } catch (e) {}
+  }, [notifPrefs]);
+
+  const [calendarAlerts, setCalendarAlerts] = useState([]);
+
+
+  // Firebase auth session (null while loading, false = demo/offline, object = signed in)
+  const [authSession, setAuthSession] = useState(isTestEnv ? false : null);
+  const [demoMode, setDemoMode] = useState(isTestEnv);
+
+  useEffect(() => {
+    if (isTestEnv || demoMode) {
+      setAuthSession(false);
+      return undefined;
+    }
+    let settled = false;
+    const unsub = watchAuth((session) => {
+      settled = true;
+      // false = signed out (show login); object = signed in
+      setAuthSession(session || false);
+      if (session?.profile?.role) {
+        const r = session.profile.role;
+        const role = r === 'subagent' ? 'agent' : r;
+        if (['agent', 'owner', 'client', 'field'].includes(role)) setCurrentRole(role);
+        if (role === 'agent') setCurrentAgent(session.profile.agentProfileId || session.user.uid);
+        if (role === 'owner') setCurrentOwner(session.profile.ownerProfileId || session.user.uid);
+        if (role === 'client') setCurrentGuestClient(session.profile.guestProfileId || session.user.uid);
+      }
+    });
+    // Never stay stuck on "Connecting…" if Firebase is slow/blocked
+    const t = window.setTimeout(() => {
+      if (!settled) setAuthSession(false);
+    }, 2500);
+    return () => {
+      unsub();
+      window.clearTimeout(t);
+    };
+  }, [demoMode]);
   const [fieldMessages, setFieldMessages] = useState(() => {
     try {
       const raw = window.localStorage.getItem('clariva.field-messages.v1');
@@ -200,6 +280,22 @@ function App() {
     } catch (e) { /* ignore */ }
   }, [ownerJobUpdates]);
 
+  const [agentJobUpdates, setAgentJobUpdates] = useState(() => {
+    try {
+      const raw = window.localStorage.getItem('clariva.agent-job-updates.v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch (e) { /* ignore */ }
+    return [];
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('clariva.agent-job-updates.v1', JSON.stringify(agentJobUpdates));
+    } catch (e) { /* ignore */ }
+  }, [agentJobUpdates]);
+
   const notifyPeople = ({ title, body, whatsappText, phone }) => {
     // Browser notification (if allowed)
     try {
@@ -228,16 +324,60 @@ function App() {
 
   const [calendarStart, setCalendarStart] = useState(CAL_START);
   const [activeView, setActiveView] = useState('dashboard');
+  const [profileTarget, setProfileTarget] = useState(null);
   const [drawerStack, setDrawerStack] = useState([]);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-  const [listings, setListings, listingsStorageError] = usePersistentState('clariva.listings.v1', LISTINGS, isListingArray);
+  const signedInRoleForSave = authSession?.profile?.role === 'subagent' ? 'agent' : authSession?.profile?.role;
+  const cloudWorkspaceEnabled = !demoMode && Boolean(authSession?.user?.uid);
+  const cloudProfileId = currentRole === 'agent'
+    ? authSession?.profile?.agentProfileId || authSession?.user?.uid
+    : currentRole === 'owner'
+      ? authSession?.profile?.ownerProfileId || authSession?.user?.uid
+      : currentRole === 'client'
+        ? authSession?.profile?.guestProfileId || authSession?.user?.uid
+        : authSession?.user?.uid;
+  const handleWorkspaceError = useCallback((error) => {
+    setStatusMessage(error.message || 'Workspace changes could not be saved.');
+  }, []);
+  const workspaceData = useWorkspaceData({
+    cloudEnabled: cloudWorkspaceEnabled,
+    role: currentRole,
+    profileId: cloudProfileId,
+    uid: authSession?.user?.uid,
+    onCloudError: handleWorkspaceError,
+  });
   const {
+    listings,
+    setListings,
+    listingsStorageError,
     reservations,
     setReservations,
     createReservation,
     decideReservation,
-    syncError: reservationsSyncError,
-  } = useReservations();
+    reservationsStorageError: reservationsSyncError,
+    cloudReady: workspaceReady,
+    cloudSyncError,
+  } = workspaceData;
+  const [cloudUserProfile, setCloudUserProfile] = useState(null);
+  useEffect(() => {
+    if (!cloudWorkspaceEnabled || !authSession?.user?.uid) {
+      setCloudUserProfile(null);
+      return undefined;
+    }
+    return watchUserProfile(
+      authSession.user.uid,
+      setCloudUserProfile,
+      (error) => {
+        console.error('Profile sync failed', error);
+        handleWorkspaceError(error);
+      },
+    );
+  }, [authSession?.user?.uid, cloudWorkspaceEnabled, handleWorkspaceError]);
+  const [profileRecords, setProfileRecords, profileStorageError] = usePersistentState(
+    'clariva.profiles.v1',
+    {},
+    isProfileRecordMap,
+  );
   const [notices, setNotices, noticesStorageError] = usePersistentState('clariva.notices.v1', NOTICES, isNoticeArray);
   const [clientNotifications, setClientNotifications, clientNotificationsStorageError] = usePersistentState(
     'clariva.client-notifications.v1',
@@ -257,12 +397,55 @@ function App() {
   const [reviewResponses, setReviewResponses, reviewResponsesStorageError] = usePersistentState('clariva.review-responses.v1', [], isReviewResponseArray);
   const [maintenanceBlocks, setMaintenanceBlocks, maintenanceStorageError] = usePersistentState('clariva.maintenance-blocks.v1', MAINTENANCE_BLOCKS_SEED, isMaintenanceBlockArray);
   const [auditHistory, setAuditHistory, auditStorageError] = usePersistentState('clariva.audit-history.v1', [], isAuditArray);
+  // Subagents created by owners. Stored as agent-shaped records with isSubagent + linkedOwnerId.
+  const [subagents, setSubagents, _subagentsError] = usePersistentState(
+    'clariva.subagents.v1',
+    [],
+    (value) => Array.isArray(value) && value.every((s) => s && typeof s.id === 'string' && typeof s.name === 'string'),
+  );
   const [conversations, setConversations, conversationsStorageError] = usePersistentState(
     'clariva.conversations.v1',
-    createInitialConversations(INBOX_THREADS),
+    createInitialConversations(INBOX_THREADS, reservations, listings),
     isConversationArray,
   );
+  const [firestoreConversations, setFirestoreConversations] = useState([]);
+  const [conversationSyncError, setConversationSyncError] = useState('');
+  const [conversationSyncing, setConversationSyncing] = useState(false);
   const [activeThreadGuest, setActiveThreadGuest] = useState('G1');
+  const cloudChatEnabled = !demoMode
+    && Boolean(authSession?.user?.uid)
+    && ['agent', 'client'].includes(currentRole)
+    && signedInRole === currentRole;
+  const chatProfileId = currentRole === 'agent'
+    ? authSession?.profile?.agentProfileId || authSession?.user?.uid
+    : authSession?.profile?.guestProfileId || authSession?.user?.uid;
+
+  useEffect(() => {
+    if (!cloudChatEnabled) {
+      setFirestoreConversations([]);
+      setConversationSyncError('');
+      setConversationSyncing(false);
+      return undefined;
+    }
+
+    setConversationSyncError('');
+    setConversationSyncing(true);
+    return watchConversations({
+      role: currentRole,
+      uid: authSession.user.uid,
+      profileId: chatProfileId,
+      onChange: (threads) => {
+        setFirestoreConversations(threads);
+        setConversationSyncing(false);
+      },
+      onError: (error) => {
+        console.error('Conversation sync failed', error);
+        setConversationSyncError(error.message || 'Conversation sync failed.');
+        setConversationSyncing(false);
+      },
+    });
+  }, [authSession, chatProfileId, cloudChatEnabled, currentRole]);
+
   const [editDraft, setEditDraft] = useState(null);
   const [editGalleryIndex, setEditGalleryIndex] = useState(0);
   const [galleryIndex, setGalleryIndex] = useState(0);
@@ -282,6 +465,8 @@ function App() {
   const resById = useCallback((id) => reservations.find((reservation) => reservation.id === id), [reservations]);
   const storageErrors = [
     listingsStorageError,
+    reservationsSyncError,
+    profileStorageError,
     noticesStorageError,
     clientNotificationsStorageError,
     reviewsStorageError,
@@ -315,21 +500,203 @@ function App() {
     }, ...previous].slice(0, 1000));
   };
 
+  const profileForPerson = useCallback((role, id, person = {}) => {
+    const savedProfile = profileRecords[`${role}:${id}`] || {};
+    const cloudRole = authSession?.profile?.role === 'subagent' ? 'agent' : authSession?.profile?.role;
+    const profileId = role === 'agent'
+      ? authSession?.profile?.agentProfileId || authSession?.user?.uid
+      : role === 'owner'
+        ? authSession?.profile?.ownerProfileId || authSession?.user?.uid
+        : role === 'client'
+          ? authSession?.profile?.guestProfileId || authSession?.user?.uid
+          : null;
+    const cloudProfile = cloudWorkspaceEnabled && cloudRole === role && profileId === id
+      ? cloudUserProfile || authSession?.profile || {}
+      : {};
+    return { ...person, ...cloudProfile, ...savedProfile, id };
+  }, [authSession, cloudProfileId, cloudUserProfile, cloudWorkspaceEnabled, profileRecords]);
+
+  const ownerByIdFull = useCallback((id) => {
+    const owner = ownerById(id);
+    return owner ? profileForPerson('owner', id, owner) : undefined;
+  }, [profileForPerson]);
+  const guestByIdFull = useCallback((id) => {
+    const guest = guestById(id);
+    return guest ? profileForPerson('client', id, guest) : undefined;
+  }, [profileForPerson]);
+  const fieldStaffByIdFull = useCallback((id) => {
+    const staff = fieldStaffById(id);
+    return staff ? profileForPerson('field', id, staff) : undefined;
+  }, [profileForPerson]);
+
   const ownerListings = useMemo(() => listings.filter((l) => l.ownerId === currentOwner), [currentOwner, listings]);
   const ownerReservations = useMemo(() => {
     const ids = ownerListings.map((l) => l.id);
     return reservations.filter((r) => ids.includes(r.listing));
   }, [ownerListings, reservations]);
+  // All agents visible in the system = seed AGENTS + owner-created subagents.
+  // Subagents appear as normal agents to clients, field staff and other agents.
+  const allAgents = useMemo(() => {
+    const base = AGENTS.map((a) => ({ ...a, isSubagent: false, linkedOwnerId: null }));
+    const extras = (subagents || []).map((s) => ({
+      id: s.id,
+      name: s.name,
+      role: s.role || 'Sub-agent',
+      isSubagent: true,
+      linkedOwnerId: s.linkedOwnerId,
+    }));
+    return [...base, ...extras].map((agent) => profileForPerson('agent', agent.id, agent));
+  }, [profileForPerson, subagents]);
+
+  const agentByIdFull = useCallback((id) => allAgents.find((a) => a.id === id) || agentById(id), [allAgents]);
   const ownerAgents = useMemo(() => {
     const ids = [...new Set(ownerListings.map((l) => l.agentId))];
-    return ids.map(agentById).filter(Boolean);
-  }, [ownerListings]);
+    return ids.map(agentByIdFull).filter(Boolean);
+  }, [agentByIdFull, ownerListings]);
+  const allOwners = useMemo(
+    () => OWNERS.map((owner) => profileForPerson('owner', owner.id, owner)),
+    [profileForPerson],
+  );
+  const allGuests = useMemo(
+    () => GUESTS.map((guest) => profileForPerson('client', guest.id, guest)),
+    [profileForPerson],
+  );
+  const allFieldStaff = useMemo(
+    () => FIELD_STAFF.map((staff) => profileForPerson('field', staff.id, staff)),
+    [profileForPerson],
+  );
 
-  const agentListings = useMemo(() => listings.filter((l) => l.agentId === currentAgent), [currentAgent, listings]);
+  const profilePage = useMemo(() => {
+    if (!profileTarget) return null;
+    const { role, id } = profileTarget;
+    const ownAccountProfile = authSession?.user?.uid === id ? authSession.profile : null;
+    const savedProfile = cloudWorkspaceEnabled && id === cloudProfileId
+      ? cloudUserProfile || {}
+      : profileRecords[`${role}:${id}`] || {};
+    let person;
+    let profileListings = [];
+    let stays = [];
+
+    if (role === 'agent') {
+      person = agentByIdFull(id) || ownAccountProfile || {};
+      profileListings = listings.filter((listing) => listing.agentId === id && listing.published !== false);
+      if (!profileListings.length && person.linkedOwnerId) {
+        profileListings = listings.filter((listing) => listing.ownerId === person.linkedOwnerId && listing.published !== false);
+      }
+    } else if (role === 'owner') {
+      person = ownerByIdFull(id) || ownAccountProfile || {};
+      profileListings = listings.filter((listing) => listing.ownerId === id && listing.published !== false);
+    } else if (role === 'field') {
+      person = fieldStaffByIdFull(id) || ownAccountProfile || {};
+    } else {
+      person = guestByIdFull(id) || ownAccountProfile || {};
+      stays = reservations.filter((reservation) => reservation.guest === id);
+    }
+
+    const listingIds = savedProfile.listingIds;
+    if ((role === 'agent' || role === 'owner') && listingIds) {
+      const listingMap = new Map(listings.map((listing) => [listing.id, listing]));
+      profileListings = listingIds
+        .map((listingId) => listingMap.get(listingId))
+        .filter((listing) => listing && listing.published !== false);
+    }
+
+    return {
+      role,
+      id,
+      person: { ...person, ...(profileTarget.person || {}), ...ownAccountProfile, ...savedProfile, id },
+      listings: profileListings,
+      availableListings: role === 'agent'
+        ? listings.filter((listing) => (listing.agentId === id || (person.linkedOwnerId && listing.ownerId === person.linkedOwnerId)) && listing.published !== false)
+        : role === 'owner'
+          ? listings.filter((listing) => listing.ownerId === id && listing.published !== false)
+          : [],
+      reviews,
+      stays,
+      returnTo: profileTarget.returnTo,
+      isOwnProfile: currentRole === role && (
+        (role === 'agent' && currentAgent === id)
+        || (role === 'owner' && currentOwner === id)
+        || (role === 'client' && currentGuestClient === id)
+        || (role === 'field' && currentStaff === id)
+      ),
+    };
+  }, [agentByIdFull, authSession, cloudProfileId, cloudUserProfile, cloudWorkspaceEnabled, currentAgent, currentGuestClient, currentOwner, currentRole, currentStaff, fieldStaffByIdFull, guestByIdFull, listings, ownerByIdFull, profileRecords, profileTarget, reservations, reviews]);
+
+  const currentAgentRecord = useMemo(() => agentByIdFull(currentAgent), [agentByIdFull, currentAgent]);
+  const topbarProfileId = currentRole === 'agent'
+    ? currentAgent
+    : currentRole === 'owner'
+      ? currentOwner
+      : currentRole === 'client'
+        ? currentGuestClient
+        : currentStaff;
+  const topbarSavedProfile = profileRecords[`${currentRole}:${topbarProfileId}`] || {};
+  const authProfileRole = authSession?.profile?.role === 'subagent' ? 'agent' : authSession?.profile?.role;
+  const authProfileId = currentRole === 'agent'
+    ? authSession?.profile?.agentProfileId || authSession?.user?.uid
+    : currentRole === 'owner'
+      ? authSession?.profile?.ownerProfileId || authSession?.user?.uid
+      : currentRole === 'client'
+        ? authSession?.profile?.guestProfileId || authSession?.user?.uid
+        : null;
+  const topbarAuthProfile = authProfileRole === currentRole && authProfileId === topbarProfileId
+    ? (cloudWorkspaceEnabled ? cloudUserProfile : authSession?.profile)
+    : null;
+  // Only treat as Subagent mode when actively in the agent role with a subagent persona.
+  const isOperatingAsSubagent = currentRole === 'agent' && Boolean(currentAgentRecord?.isSubagent);
+
+  const activateSubagent = useCallback(({ useExistingDetails = true, name, email } = {}) => {
+    const owner = ownerById(currentOwner);
+    if (!owner) return null;
+
+    // Reuse an existing subagent linked to this owner when possible
+    const existing = (subagents || []).find((s) => s.linkedOwnerId === currentOwner);
+    if (existing && useExistingDetails) {
+      setCurrentAgent(existing.id);
+      setCurrentRole('agent');
+      setActiveView('dashboard');
+      setStatusMessage(`Now operating as Sub-agent (${existing.name}). You have full agent capabilities.`);
+      return existing;
+    }
+
+    const displayName = (name && name.trim()) || owner.name;
+    const newId = `SA-${currentOwner}-${Date.now().toString(36)}`;
+    const record = {
+      id: newId,
+      name: displayName,
+      role: 'Sub-agent',
+      isSubagent: true,
+      linkedOwnerId: currentOwner,
+      email: email || null,
+      createdAt: new Date().toISOString(),
+    };
+    setSubagents((prev) => [...(prev || []), record]);
+    setCurrentAgent(newId);
+    setCurrentRole('agent');
+    setActiveView('dashboard');
+    setStatusMessage(`Sub-agent profile created. You are now operating as ${displayName} with full agent capabilities.`);
+    return record;
+  }, [currentOwner, subagents, setSubagents, setCurrentAgent, setCurrentRole, setActiveView, setStatusMessage]);
+
+  const returnToOwnerPortal = useCallback(() => {
+    const linkedOwnerId = currentAgentRecord?.linkedOwnerId || currentOwner;
+    if (linkedOwnerId) setCurrentOwner(linkedOwnerId);
+    setCurrentRole('owner');
+    setActiveView('owner-dashboard');
+    setStatusMessage('Returned to Owner portal.');
+  }, [currentAgentRecord, currentOwner, setCurrentOwner, setCurrentRole, setActiveView, setStatusMessage]);
+
+  // Subagents get full portfolio visibility (all listings). Normal agents only see assigned ones.
+  const agentListings = useMemo(() => {
+    if (isOperatingAsSubagent) return listings;
+    return listings.filter((l) => l.agentId === currentAgent);
+  }, [currentAgent, listings, isOperatingAsSubagent]);
   const agentReservations = useMemo(() => {
+    if (isOperatingAsSubagent) return reservations;
     const ids = new Set(agentListings.map((listing) => listing.id));
     return reservations.filter((reservation) => ids.has(reservation.listing));
-  }, [agentListings, reservations]);
+  }, [agentListings, reservations, isOperatingAsSubagent]);
   const reservationsForRole = currentRole === 'owner'
     ? ownerReservations
     : currentRole === 'agent'
@@ -347,23 +714,76 @@ function App() {
   ));
   const agentOwners = useMemo(() => {
     const ids = [...new Set(agentListings.map((l) => l.ownerId).filter(Boolean))];
-    return ids.map(ownerById).filter(Boolean);
-  }, [agentListings]);
+    return ids.map(ownerByIdFull).filter(Boolean);
+  }, [agentListings, ownerByIdFull]);
 
   const receivedNoticesForAgent = useMemo(() => {
     const ownerIds = new Set(agentListings.map((l) => l.ownerId));
     return notices.filter((n) => ownerIds.has(n.ownerId) && (n.agentId === currentAgent || n.agentId === 'all'));
   }, [agentListings, notices, currentAgent]);
 
-  const conversationThreads = useMemo(() => INBOX_THREADS.map((thread) => {
-    const conversation = conversations.find((item) => item.guest === thread.guest);
-    const lastMessage = conversation?.messages.at(-1);
-    return {
-      ...thread,
-      last: lastMessage?.text || thread.last,
-      unread: conversation?.unread ?? thread.unread,
-    };
-  }), [conversations]);
+  const activeConversations = cloudChatEnabled ? firestoreConversations : conversations;
+  const conversationThreads = useMemo(() => {
+    if (cloudChatEnabled) {
+      return firestoreConversations.map((conversation) => {
+        const lastMessage = conversation.messages.at(-1);
+        const lastMessageTime = lastMessage?.createdAt ? new Date(lastMessage.createdAt) : null;
+        return {
+          ...conversation,
+          guest: conversation.guest,
+          time: lastMessageTime && !Number.isNaN(lastMessageTime.getTime())
+            ? lastMessageTime.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+            : '',
+          last: lastMessage?.text || '',
+          unread: conversation.unreadAgent || 0,
+        };
+      });
+    }
+
+    return INBOX_THREADS.map((thread) => {
+      const conversation = conversations.find((item) => item.guest === thread.guest);
+      const lastMessage = conversation?.messages.at(-1);
+      return {
+        ...thread,
+        last: lastMessage?.text || thread.last,
+        unread: conversation?.unreadAgent ?? conversation?.unread ?? thread.unread,
+      };
+    });
+  }, [cloudChatEnabled, conversations, firestoreConversations]);
+
+  useEffect(() => {
+    if (!cloudChatEnabled || currentRole !== 'agent' || activeView !== 'inbox' || !firestoreConversations.length) return;
+    const selected = firestoreConversations.find((conversation) => conversation.guest === activeThreadGuest);
+    if (!selected) {
+      setActiveThreadGuest(firestoreConversations[0].guest);
+      return;
+    }
+    if (selected.unreadAgent > 0) {
+      markFirestoreConversationRead(selected.id, 'agent').catch((error) => {
+        console.error('Unable to mark conversation as read', error);
+        setConversationSyncError(error.message || 'Unable to mark conversation as read.');
+      });
+    }
+  }, [activeThreadGuest, activeView, cloudChatEnabled, currentRole, firestoreConversations]);
+
+  useEffect(() => {
+    if (currentRole !== 'client' || activeView !== 'client-messages') return;
+    if (!cloudChatEnabled) {
+      setConversations((previous) => previous.map((conversation) => (
+        conversation.guest === currentGuestClient && conversation.unreadGuest
+          ? { ...conversation, unreadGuest: 0 }
+          : conversation
+      )));
+      return;
+    }
+
+    const conversation = firestoreConversations.find((item) => item.guest === currentGuestClient);
+    if (!conversation?.id || !conversation.unreadGuest) return;
+    markFirestoreConversationRead(conversation.id, 'guest').catch((error) => {
+      console.error('Unable to mark conversation as read', error);
+      setConversationSyncError(error.message || 'Unable to mark conversation as read.');
+    });
+  }, [activeView, cloudChatEnabled, currentGuestClient, currentRole, firestoreConversations, setConversations]);
 
   const searchResults = useMemo(() => {
     const query = searchQuery.trim().toLocaleLowerCase();
@@ -408,6 +828,22 @@ function App() {
     setIsSidebarOpen(false);
   };
 
+  const openProfile = (role, id, person = null) => {
+    if (!['agent', 'owner', 'client', 'field'].includes(role) || !id) return;
+    setProfileTarget({ role, id, person, returnTo: activeView === 'profile' ? 'dashboard' : activeView });
+    setActiveView('profile');
+    setDrawerStack([]);
+    setIsSidebarOpen(false);
+  };
+
+  const selectProfilePersona = (role, id, setPersona) => {
+    setPersona(id);
+    if (activeView !== 'profile' || profileTarget?.role !== role) return;
+    setProfileTarget((target) => target && target.role === role
+      ? { ...target, id, person: null }
+      : target);
+  };
+
   const setRole = (role) => {
     setCurrentRole(role);
     setDrawerStack([]);
@@ -420,6 +856,51 @@ function App() {
           ? 'field-today'
           : 'client-booking';
     setActiveView(nextView);
+  };
+
+  const saveProfile = async (role, id, updates) => {
+    const key = `${role}:${id}`;
+    const signedInRole = authSession?.profile?.role === 'subagent' ? 'agent' : authSession?.profile?.role;
+    const activeProfileId = role === 'agent'
+      ? authSession?.profile?.agentProfileId || authSession?.user?.uid
+      : role === 'owner'
+        ? authSession?.profile?.ownerProfileId || authSession?.user?.uid
+        : role === 'client'
+          ? authSession?.profile?.guestProfileId || authSession?.user?.uid
+          : null;
+    if (authSession?.user?.uid && signedInRoleForSave === role && activeProfileId === id) {
+      try {
+        const cloudUpdates = { ...updates };
+        if (typeof cloudUpdates.photoURL === 'string' && cloudUpdates.photoURL.startsWith('data:')) {
+          cloudUpdates.photoURL = await uploadDataUrl(
+            `users/${authSession.user.uid}/profile/avatar.jpg`,
+            cloudUpdates.photoURL,
+          );
+        }
+        await upsertUserProfile(authSession.user.uid, cloudUpdates);
+        setProfileRecords((previous) => ({
+          ...previous,
+          [key]: { ...(previous[key] || {}), ...cloudUpdates },
+        }));
+      } catch (error) {
+        console.error('Profile cloud save failed', error);
+        setStatusMessage(`Profile could not be synced to your account: ${error.message}`);
+        return false;
+      }
+    } else {
+      setProfileRecords((previous) => ({
+        ...previous,
+        [key]: { ...(previous[key] || {}), ...updates },
+      }));
+    }
+
+    setStatusMessage('Profile updated.');
+    return true;
+  };
+
+  const updateProfileListings = (listingIds) => {
+    if (!profileTarget || !['agent', 'owner'].includes(profileTarget.role)) return;
+    saveProfile(profileTarget.role, profileTarget.id, { listingIds });
   };
 
   const closeDrawer = useCallback(() => {
@@ -615,9 +1096,20 @@ function App() {
 
   const openThread = (guestId) => {
     setActiveThreadGuest(guestId);
+    if (cloudChatEnabled) {
+      const conversation = firestoreConversations.find((item) => item.guest === guestId);
+      if (conversation?.id) {
+        markFirestoreConversationRead(conversation.id, 'agent').catch((error) => {
+          console.error('Unable to mark conversation as read', error);
+          setConversationSyncError(error.message || 'Unable to mark conversation as read.');
+        });
+      }
+      return;
+    }
+
     setConversations((previous) => previous.map((conversation) => (
-      conversation.guest === guestId && conversation.unread
-        ? { ...conversation, unread: 0 }
+      conversation.guest === guestId && (conversation.unreadAgent || conversation.unread)
+        ? { ...conversation, unread: 0, unreadAgent: 0 }
         : conversation
     )));
   };
@@ -634,15 +1126,90 @@ function App() {
     }
 
     const sender = currentRole === 'agent' ? 'agent' : 'guest';
+    if (cloudChatEnabled) {
+      const existing = firestoreConversations.find((conversation) => conversation.guest === guestId);
+      const reservation = reservations.find((item) => item.guest === currentGuestClient);
+      const listing = reservation ? listingById(reservation.listing) : null;
+      let recipientUid = sender === 'agent'
+        ? existing?.guestUid
+        : existing?.agentUid || authSession.profile.assignedAgentUid || reservation?.agentUid || listing?.agentUid;
+      const recipientProfileId = sender === 'agent'
+        ? existing?.guestId || existing?.guest
+        : existing?.agentId || authSession.profile.assignedAgentProfileId || reservation?.agentId || listing?.agentId;
+      const senderProfileId = chatProfileId;
+
+      const guestProfileId = sender === 'guest' ? senderProfileId : recipientProfileId;
+      const agentProfileId = sender === 'agent' ? senderProfileId : recipientProfileId;
+      const transmitMessage = async () => {
+        if (!recipientProfileId) {
+          throw new Error('This conversation has no assigned guest or agent profile. Ask an administrator to connect the profiles.');
+        }
+        if (!recipientUid) {
+          const recipientRole = sender === 'agent' ? 'client' : 'agent';
+          const recipient = await findUserByProfileId(recipientRole, recipientProfileId);
+          recipientUid = recipient?.uid || '';
+        }
+        if (!recipientUid) {
+          throw new Error('The other participant is not linked to a signed-in account yet. Ask an administrator to connect the profiles.');
+        }
+
+        const conversationId = existing?.id || `${encodeURIComponent(guestProfileId)}__${encodeURIComponent(agentProfileId)}`;
+        const guest = sender === 'guest' ? guestById(currentGuestClient) : guestById(guestId);
+        const agent = agentByIdFull(sender === 'agent' ? currentAgent : agentProfileId);
+        await sendConversationMessage({
+          conversationId,
+          senderRole: sender,
+          senderUid: authSession.user.uid,
+          senderProfileId,
+          recipientUid,
+          recipientProfileId,
+          listingId: existing?.listingId || listing?.id || '',
+          guestName: guest?.name || (sender === 'guest' ? authSession.profile.name : existing?.guestName) || '',
+          agentName: agent?.name || (sender === 'agent' ? authSession.profile.name : existing?.agentName) || '',
+          text,
+        });
+      };
+
+      return transmitMessage().then(() => {
+        setConversationSyncError('');
+        setStatusMessage('Message sent.');
+        return true;
+      }).catch((error) => {
+        console.error('Message send failed', error);
+        setConversationSyncError(error.message || 'Message could not be sent.');
+        setStatusMessage(error.message || 'Message could not be sent.');
+        return false;
+      });
+    }
+
     setConversations((previous) => {
       const existing = previous.find((conversation) => conversation.guest === guestId);
-      const message = { id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, sender, text };
+      const message = {
+        id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        sender,
+        text,
+        createdAt: new Date().toISOString(),
+      };
       if (existing) {
         return previous.map((conversation) => conversation.guest === guestId
-          ? { ...conversation, unread: sender === 'guest' ? (conversation.unread || 0) + 1 : 0, messages: [...conversation.messages, message] }
+          ? {
+            ...conversation,
+            unread: sender === 'guest' ? (conversation.unreadAgent ?? conversation.unread ?? 0) + 1 : 0,
+            unreadAgent: sender === 'guest' ? (conversation.unreadAgent ?? conversation.unread ?? 0) + 1 : 0,
+            unreadGuest: sender === 'agent' ? (conversation.unreadGuest || 0) + 1 : 0,
+            messages: [...conversation.messages, message],
+          }
           : conversation);
       }
-      return [...previous, { guest: guestId, unread: sender === 'guest' ? 1 : 0, messages: [message] }];
+      return [...previous, {
+        guest: guestId,
+        guestId: guestId,
+        agentId: sender === 'agent' ? currentAgent : '',
+        unread: sender === 'guest' ? 1 : 0,
+        unreadAgent: sender === 'guest' ? 1 : 0,
+        unreadGuest: sender === 'agent' ? 1 : 0,
+        messages: [message],
+      }];
     });
     setStatusMessage('Message sent.');
     return true;
@@ -828,6 +1395,7 @@ function App() {
   const handleReservationDecision = async (reservationId, decision) => {
     try {
       const updated = await decideReservation(reservationId, decision);
+      if (updated) { setCalendarAlerts((prev) => [{ id: `cal-${Date.now()}`, message: `Reservation ${reservationId} ${decision}.`, at: new Date().toISOString() }, ...prev].slice(0, 50)); }
       const listing = listingById(updated.listing);
       const action = decision === 'confirmed' ? 'accepted' : 'rejected';
       const message = `Your booking request for ${listing?.name || 'the listing'} (${fmtDate(updated.in)} to ${fmtDate(updated.out)}) was ${action}.`;
@@ -1056,15 +1624,25 @@ function App() {
     cells.push(<div key="corner" className="cal-corner" />);
     calendarDays.forEach((day, idx) => {
       cells.push(
-        <div key={`head-${idx}`} className={`cal-day-head ${day.isToday ? 'today' : ''}`}>
-          <span className="dow">{day.date.toLocaleDateString('en-US', { weekday: 'narrow' })}</span>
-          {day.date.getDate()}
-        </div>
+      <div
+        key={`head-${idx}`}
+        className={`cal-day-head${day.isToday ? ' today' : ''}${day.date.getDate() === 1 || idx === 0 ? ' month-start' : ''}`}
+        title={day.date.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}
+      >
+        <span className="dow">{day.date.toLocaleDateString('en-US', { weekday: 'short' })}</span>
+        <span className="cal-day-number">{day.date.getDate()}</span>
+        {(day.date.getDate() === 1 || idx === 0) && <span className="cal-month-label">{day.date.toLocaleDateString('en-US', { month: 'short' })}</span>}
+      </div>
       );
     });
 
     listingsSubset.forEach((listing) => {
-      cells.push(<div key={`label-${listing.id}`} className="cal-row-label">{listing.name}</div>);
+      cells.push(
+        <div key={`label-${listing.id}`} className="cal-row-label">
+          <span>{listing.name}</span>
+          <small>{listing.type}</small>
+        </div>,
+      );
       const trackCells = [];
       for (let i = 0; i < CAL_DAYS; i += 1) trackCells.push(<div key={`${listing.id}-cell-${i}`} className="cal-cell" />);
       cells.push(
@@ -1108,7 +1686,7 @@ function App() {
               : isCancelled
               ? 'var(--ink-faint)'
               : mode === 'client'
-                ? (isMine ? 'var(--clay)' : 'var(--ink-faint)')
+                ? (isMine ? 'var(--teal)' : '#9ca3af')
                 : r.offlineBooking
                   ? 'var(--warning)'
                   : CHANNEL_COLOR[r.channel] || '#2C5F58';
@@ -1116,7 +1694,7 @@ function App() {
             return (
               <button
                 key={`${listing.id}-${r.id}`}
-                className={`cal-bar${r.status === 'pending' ? ' pending' : ''}${isCancelled ? ' cancelled' : ''}`}
+                className={`cal-bar${r.status === 'pending' ? ' pending' : ''}${isCancelled ? ' cancelled' : ''}${mode === 'client' && isMine ? ' client-stay-bar' : ''}${isMaintenance ? ' maintenance-bar' : ''}${r.offlineBooking ? ' offline-bar' : ''}`}
                 style={{ gridColumn: `${startCol}/${endCol}`, background: bg, cursor: clickable ? 'pointer' : 'default' }}
                 onClick={clickable ? () => (isMaintenance ? openMaintenanceBlock(r.id) : openReservation(r.id)) : undefined}
                 type="button"
@@ -1247,16 +1825,14 @@ function App() {
   const handleEditPhotoUpload = (evt) => {
     const file = evt.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (e) => {
+    optimizeImage(file).then(({ dataUrl }) => {
       setEditDraft((draft) => {
         if (!draft) return draft;
-        const nextPhotos = [...draft.photos, { type: 'image', src: e.target.result }];
+        const nextPhotos = [...draft.photos, { type: 'image', src: dataUrl }];
         return { ...draft, photos: nextPhotos };
       });
       setEditGalleryIndex((prev) => prev + 1);
-    };
-    reader.readAsDataURL(file);
+    }).catch((error) => setStatusMessage(error.message));
   };
 
   const removeEditPhoto = () => {
@@ -1270,7 +1846,7 @@ function App() {
     });
   };
 
-  const saveListingEditor = () => {
+  const saveListingEditor = async () => {
     if (!editDraft) return;
     const name = document.getElementById('edit-name')?.value?.trim();
     if (!name) {
@@ -1286,7 +1862,7 @@ function App() {
       return;
     }
 
-    const nextDraft = {
+    let nextDraft = {
       ...editDraft,
       name,
       type: document.getElementById('edit-type')?.value?.trim() || 'Property',
@@ -1314,11 +1890,37 @@ function App() {
       nextDraft.ownerName = matched ? '' : (ownerInput || '');
     }
 
+    if (cloudWorkspaceEnabled) {
+      try {
+        nextDraft = {
+          ...nextDraft,
+          photos: await Promise.all(nextDraft.photos.map(async (photo, index) => {
+            if (photo.type !== 'image' || !photo.src?.startsWith('data:')) return photo;
+            const src = await uploadDataUrl(
+              `users/${authSession.user.uid}/listing-uploads/${nextDraft.id}-${Date.now()}-${index}.jpg`,
+              photo.src,
+            );
+            return { ...photo, src };
+          })),
+        };
+      } catch (error) {
+        console.error('Listing photo upload failed', error);
+        setStatusMessage(`Listing photo upload failed: ${error.message}`);
+        return;
+      }
+    }
+
     const existing = listings.find((l) => l.id === nextDraft.id);
     if (existing) {
       setListings((prev) => prev.map((l) => (l.id === nextDraft.id ? { ...l, ...nextDraft } : l)));
     } else {
       setListings((prev) => [...prev, { ...nextDraft }]);
+      if (activeView === 'profile' && profileTarget && ['agent', 'owner'].includes(profileTarget.role)) {
+        const currentIds = profilePage?.person?.listingIds || profilePage?.listings.map((listing) => listing.id) || [];
+        await saveProfile(profileTarget.role, profileTarget.id, {
+          listingIds: [...new Set([...currentIds, nextDraft.id])],
+        });
+      }
     }
 
     setEditDraft(null);
@@ -1330,34 +1932,19 @@ function App() {
     let text = '';
     let requestType = 'general';
     let listingId = null;
-    let routeField = false;
-    let formEl = null;
 
     if (eventOrPayload && typeof eventOrPayload.preventDefault === 'function') {
       eventOrPayload.preventDefault();
-      formEl = eventOrPayload.currentTarget;
-      const formData = new FormData(formEl);
+      const formData = new FormData(eventOrPayload.currentTarget);
       target = String(formData.get('notice-target') || noticeTarget || 'all');
       text = String(formData.get('notice-text') || '').trim();
       requestType = String(formData.get('notice-type') || 'general');
       listingId = String(formData.get('notice-listing') || '') || null;
-      routeField = String(formData.get('notice-route-field-flag') || '0') === '1'
-        || formData.get('notice-route-field') === 'on';
     } else if (eventOrPayload && typeof eventOrPayload === 'object') {
       target = String(eventOrPayload.target || noticeTarget || 'all');
       text = String(eventOrPayload.text || '').trim();
       requestType = String(eventOrPayload.requestType || 'general');
       listingId = eventOrPayload.listingId || null;
-      routeField = Boolean(eventOrPayload.routeField);
-    }
-
-    // Repair / guest problem always alert on-site unless explicitly off
-    if ((requestType === 'maintenance' || requestType === 'guest_issue') && eventOrPayload?.routeField !== false) {
-      if (eventOrPayload && typeof eventOrPayload.preventDefault === 'function') {
-        // keep form flag
-      } else if (eventOrPayload?.routeField === undefined) {
-        routeField = true;
-      }
     }
 
     if (!text) {
@@ -1370,10 +1957,7 @@ function App() {
     }
 
     const noticeId = `N${Date.now()}`;
-    const ownerName = ownerById(currentOwner)?.name || 'Owner';
-    const listingName = listingId ? (listingById(listingId)?.name || listingId) : null;
     const typePrefix = requestType !== 'general' ? `[${requestType.replace('_', ' ')}] ` : '';
-    const shouldAlertOnsite = Boolean(routeField);
 
     setNotices((prev) => [
       ...prev,
@@ -1385,42 +1969,14 @@ function App() {
         text: `${typePrefix}${text}`,
         requestType,
         listingId,
-        routedToField: shouldAlertOnsite,
       },
     ]);
 
-    if (shouldAlertOnsite) {
-      const toStaff = requestType === 'maintenance' ? 'F2' : 'all';
-      setFieldMessages((previous) => [
-        {
-          id: `fm-owner-${noticeId}`,
-          toStaffId: toStaff,
-          fromRole: 'owner',
-          fromId: currentOwner,
-          fromName: ownerName,
-          listingId,
-          text: listingName ? `${typePrefix}${text} — ${listingName}` : `${typePrefix}${text}`,
-          at: new Date().toISOString(),
-          read: false,
-          type: requestType === 'maintenance' ? 'maintenance-alert' : 'owner-request',
-        },
-        ...previous,
-      ]);
-    }
-
-    if (formEl && typeof formEl.reset === 'function') {
-      formEl.reset();
-    }
-    setNoticeTarget('all');
-    setStatusMessage(
-      shouldAlertOnsite
-        ? 'Sent to your agent and the on-site team.'
-        : 'Sent to your agent.'
-    );
+    setStatusMessage(target === 'all' ? 'Notice sent to all agents.' : 'Notice sent to your agent.');
     return true;
   };
 
-  const currentStaffMember = fieldStaffById(currentStaff);
+  const currentStaffMember = fieldStaffByIdFull(currentStaff);
 
   const fieldTasks = useMemo(() => {
     const rows = [];
@@ -1492,8 +2048,9 @@ function App() {
     return true;
   };
 
-  const completeFieldTask = (reservationId, taskIndex, note = '') => {
+  const completeFieldTask = (reservationId, taskIndex, note = '', proofPhotos = []) => {
     const staff = fieldStaffById(currentStaff);
+    const photos = Array.isArray(proofPhotos) ? proofPhotos.slice(0, 5) : [];
     setReservations((previous) => previous.map((reservation) => {
       if (reservation.id !== reservationId) return reservation;
       return {
@@ -1507,6 +2064,7 @@ function App() {
               completionNote: note || undefined,
               completedAt: new Date().toISOString(),
               completedBy: currentStaff,
+              proofPhotos: photos.length ? photos : undefined,
             }
             : task
         )),
@@ -1520,45 +2078,67 @@ function App() {
         entityId: `${reservationId}-${taskIndex}`,
         listingId: res?.listing || '',
         action: 'field-task-completed',
-        details: `${staff?.name || 'Field staff'} completed “${task?.t || 'task'}”${note ? `: ${note}` : ''}`,
+        details: `${staff?.name || 'Field staff'} completed “${task?.t || 'task'}”${note ? `: ${note}` : ''}${photos.length ? ` (${photos.length} photo${photos.length === 1 ? '' : 's'})` : ''}`,
       });
     }
-    // Notify owner of this home (job done feed)
-    if (res?.listing) {
-      const listing = listingById(res.listing);
-      if (listing?.ownerId) {
-        const update = {
-          id: `job-${Date.now()}`,
-          ownerId: listing.ownerId,
-          listingId: listing.id,
-          listingName: listing.name,
-          taskTitle: task?.t || 'Job',
-          note: note || '',
-          staffId: currentStaff,
-          staffName: staff?.name || 'On-site',
-          reservationId,
-          at: new Date().toISOString(),
-          read: false,
-        };
-        setOwnerJobUpdates((prev) => [update, ...prev]);
-        notifyPeople({
-          title: 'Job done on your home',
-          body: `${update.taskTitle} · ${listing.name} · ${update.staffName}`,
-          whatsappText: `Clariva: ${update.staffName} finished “${update.taskTitle}” at ${listing.name}.${note ? ` Note: ${note}` : ''}`,
-        });
-      }
+    const listing = res?.listing ? listingById(res.listing) : null;
+    const baseUpdate = {
+      listingId: listing?.id || res?.listing || '',
+      listingName: listing?.name || 'Property',
+      taskTitle: task?.t || 'Job',
+      note: note || '',
+      staffId: currentStaff,
+      staffName: staff?.name || 'On-site',
+      reservationId,
+      at: new Date().toISOString(),
+      read: false,
+      proofPhotos: photos,
+    };
+    // Notify owner
+    if (listing?.ownerId) {
+      const update = { ...baseUpdate, id: `job-${Date.now()}-o`, ownerId: listing.ownerId };
+      setOwnerJobUpdates((prev) => [update, ...prev]);
+      notifyPeople({
+        title: 'Job done on your home',
+        body: `${update.taskTitle} · ${listing.name} · ${update.staffName}`,
+        whatsappText: `Clariva: ${update.staffName} finished “${update.taskTitle}” at ${listing.name}.${note ? ` Note: ${note}` : ''}`,
+      });
     }
-    notifyPeople({
-      title: 'Job marked done',
-      body: `${task?.t || 'Task'} — office can see it`,
-      whatsappText: `Clariva: ${staff?.name || 'On-site'} marked “${task?.t || 'task'}” done.`,
-    });
-    setStatusMessage('Marked done — office and owner can see this now.');
+    // Notify managing agent
+    if (listing?.agentId) {
+      const update = { ...baseUpdate, id: `job-${Date.now()}-a`, agentId: listing.agentId };
+      setAgentJobUpdates((prev) => [update, ...prev]);
+      notifyPeople({
+        title: 'On-site job completed',
+        body: `${update.taskTitle} · ${listing.name} · ${update.staffName}`,
+        whatsappText: `Clariva: ${update.staffName} finished “${update.taskTitle}” at ${listing.name}.${note ? ` Note: ${note}` : ''}`,
+      });
+    }
+    setStatusMessage(
+      listing?.agentId
+        ? 'Marked done — agent and owner can see this now.'
+        : 'Marked done — office and owner can see this now.',
+    );
     return true;
   };
 
   const markFieldMessageRead = (msgId) => {
     setFieldMessages((prev) => prev.map((m) => (m.id === msgId ? { ...m, read: true } : m)));
+  };
+
+  const markAgentRepliesRead = (agentId) => {
+    if (!agentId) return;
+    setFieldMessages((previous) => {
+      let changed = false;
+      const next = previous.map((message) => {
+        if (message.fromRole !== 'agent' || message.fromId !== agentId) return message;
+        const replies = message.replies || [];
+        if (!replies.some((reply) => !reply.readByAgent)) return message;
+        changed = true;
+        return { ...message, replies: replies.map((reply) => ({ ...reply, readByAgent: true })) };
+      });
+      return changed ? next : previous;
+    });
   };
 
   const replyFieldMessage = (msgId, text) => {
@@ -1571,6 +2151,7 @@ function App() {
         fromStaffId: currentStaff,
         text,
         at: new Date().toISOString(),
+        readByAgent: false,
       }];
       return { ...m, replies, read: true };
     }));
@@ -1583,7 +2164,7 @@ function App() {
     return true;
   };
 
-  const dispatchFieldMessage = ({ toStaffId, listingId, text }) => {
+  const dispatchFieldMessage = ({ toStaffId, listingId, text, fromRole, fromId, fromName }) => {
     const body = String(text || '').trim();
     if (!body) {
       setStatusMessage('Write a message before sending.');
@@ -1592,17 +2173,18 @@ function App() {
     const agent = agentById(currentAgent);
     const staff = toStaffId && toStaffId !== 'all' ? fieldStaffById(toStaffId) : null;
     const who = staff ? staff.name.split(' ')[0] : 'everyone on-site';
+    const role = fromRole || (currentRole === 'owner' ? 'owner' : 'agent');
     const msg = {
       id: `fm-dispatch-${Date.now()}`,
       toStaffId: toStaffId || 'all',
-      fromRole: 'agent',
-      fromId: currentAgent,
-      fromName: agent?.name || 'Office',
+      fromRole: role,
+      fromId: fromId || (role === 'owner' ? currentOwner : currentAgent),
+      fromName: fromName || (role === 'owner' ? (ownerById(currentOwner)?.name || 'Owner') : (agent?.name || 'Office')),
       listingId: listingId || null,
       text: body,
       at: new Date().toISOString(),
       read: false,
-      type: 'dispatch',
+      type: role === 'owner' ? 'owner-request' : 'dispatch',
     };
     setFieldMessages((prev) => [msg, ...prev]);
     try { window.__clarivaLastFieldMsg = msg; } catch (e) { /* ignore */ }
@@ -1613,12 +2195,17 @@ function App() {
       whatsappText: `Clariva: ${body}`,
       phone: staffPhone,
     });
-    setStatusMessage(`Sent to ${who}: “${body.slice(0, 60)}${body.length > 60 ? '…' : ''}” — switch to On-site → Inbox to read it.`);
+    setStatusMessage(role === 'owner'
+      ? `Message sent to ${who}. Replies will appear here in On-site chat.`
+      : `Sent to ${who}: “${body.slice(0, 60)}${body.length > 60 ? '…' : ''}” — replies will appear in On-site replies.`);
     return true;
   };
 
   const markOwnerJobRead = (id) => {
     setOwnerJobUpdates((prev) => prev.map((u) => (u.id === id ? { ...u, read: true } : u)));
+  };
+  const markAgentJobRead = (id) => {
+    setAgentJobUpdates((prev) => prev.map((u) => (u.id === id ? { ...u, read: true } : u)));
   };
 
   const openWhatsAppLast = () => {
@@ -1643,39 +2230,167 @@ function App() {
     }
   };
 
+
+  const toggleBookmark = (listingId) => {
+    setBookmarks((prev) => prev.includes(listingId) ? prev.filter((id) => id !== listingId) : [...prev, listingId]);
+  };
+  const isBookmarked = (listingId) => bookmarks.includes(listingId);
+
+  const addOwnerTask = ({ title, listingId, assigneeId, dueDate }) => {
+    const listing = listingId ? listingById(listingId) : null;
+    const staff = assigneeId && assigneeId !== 'agent' ? fieldStaffById(assigneeId) : null;
+    const task = {
+      id: `ot-${Date.now()}`,
+      ownerId: currentOwner,
+      title,
+      listingId: listingId || null,
+      listingName: listing?.name || null,
+      assigneeId: assigneeId || null,
+      assigneeName: assigneeId === 'agent' ? 'Agent' : (staff?.name || null),
+      dueDate: dueDate || null,
+      status: 'open',
+      done: false,
+      createdAt: new Date().toISOString(),
+    };
+    setOwnerTasks((prev) => [task, ...prev]);
+    setStatusMessage('Task created.');
+    if (notifPrefs?.tasks) {
+      notifyPeople({ title: 'New owner task', body: title });
+    }
+  };
+  const completeOwnerTask = (id) => {
+    setOwnerTasks((prev) => prev.map((t) => t.id === id ? { ...t, done: true, status: 'done' } : t));
+    setStatusMessage('Task marked done.');
+  };
+
+  const importListings = (rows, { mode = 'new', ownerId = null, agentId = null } = {}) => {
+    let created = 0, skipped = 0, errors = 0;
+    const existingNames = new Set(listings.map((l) => (l.name || '').trim().toLowerCase()));
+    const next = [];
+    if (mode !== 'new') {
+      return {
+        created: 0,
+        skipped: 0,
+        errors: 1,
+        mode,
+        message: 'Live-synced imports are not available until a source integration is configured.',
+      };
+    }
+    if (!Array.isArray(rows)) {
+      return { created: 0, skipped: 0, errors: 1, mode, message: 'Import data must be a list of listings.' };
+    }
+
+    rows.forEach((row, i) => {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) { errors += 1; return; }
+      const name = String(row.name || '').trim();
+      const rate = Number(row.rate);
+      if (!name || !Number.isFinite(rate) || rate <= 0) { errors += 1; return; }
+      if (existingNames.has(name.toLowerCase())) { skipped += 1; return; }
+      existingNames.add(name.toLowerCase());
+      const listingOwnerId = ownerId || row.ownerId || (currentRole === 'owner' ? currentOwner : undefined);
+      const listingAgentId = agentId || row.agentId || (currentRole === 'agent' ? currentAgent : undefined);
+      next.push({
+        id: `L-imp-${Date.now()}-${i}`,
+        name,
+        type: String(row.type || 'Apartment').trim() || 'Apartment',
+        rate,
+        occ: row.occ || '0%',
+        ownerId: listingOwnerId,
+        agentId: listingAgentId,
+        location: String(row.location || row.area || '').trim(),
+        photos: Array.isArray(row.photos) ? row.photos : [],
+        importMode: 'new',
+        published: true,
+      });
+      created += 1;
+    });
+    if (next.length) setListings((prev) => [...prev, ...next]);
+    return {
+      created,
+      skipped,
+      errors,
+      mode: 'new',
+      message: `Import as new: ${created} created, ${skipped} duplicates skipped, ${errors} invalid rows.`,
+    };
+  };
+
+  const shareCatalogueInChat = (guestId, listingIds = []) => {
+    const ids = listingIds.length ? listingIds : listings.slice(0, 5).map((l) => l.id);
+    const names = ids.map((id) => listingById(id)?.name || id).filter(Boolean);
+    const payload = `📋 Shared catalogue (${ids.length}): ${names.join(', ')}. Open Explore Stays or ask for details on any home.`;
+    const result = sendMessage(guestId, payload);
+    if (result && typeof result.then === 'function') {
+      return result.then((sent) => {
+        if (sent) setStatusMessage('Catalogue shared in chat.');
+        return sent;
+      });
+    }
+    if (result) setStatusMessage('Catalogue shared in chat.');
+    return result;
+  };
+
+  const pushCalendarAlert = (message) => {
+    const alert = { id: `cal-${Date.now()}`, message, at: new Date().toISOString() };
+    setCalendarAlerts((prev) => [alert, ...prev].slice(0, 50));
+    if (notifPrefs?.calendar) {
+      notifyPeople({ title: 'Calendar change', body: message });
+    }
+  };
+
   const viewContext = {
-    AGENTS, CAL_START, GUESTS, INBOX_THREADS: conversationThreads, RESERVATIONS: reservations,
+    AGENTS: allAgents, CAL_START, GUESTS: allGuests, INBOX_THREADS: conversationThreads, RESERVATIONS: reservations,
     roleReservations: reservationsForRole, pendingAgentRequests, pendingOwnerRequests,
     clientNotifications: clientNotifications
       .filter((notification) => notification.guest === currentGuestClient)
       .sort((first, second) => second.createdAt.localeCompare(first.createdAt)),
     unreadClientNotifications, markClientNotificationRead,
     reviews,
-    activeThreadGuest, agentById, agentListings, agentOwners, currentAgent,
+    activeThreadGuest, agentById: agentByIdFull, agentListings, agentOwners, currentAgent,
     currentGuestClient, currentOwner, currentRole, dayIndex, fmtDate, go,
-    guestById, listingById, listings, notices, openGuest, openGuestThread,
-    openListing, openListingEditor, openReservation, ownerAgents, ownerById,
+    guestById: guestByIdFull, listingById, listings, notices, openGuest, openGuestThread,
+    openListing, openListingEditor, openReservation, ownerAgents, ownerById: ownerByIdFull,
     ownerLabel, ownerListings, ownerReservations, receivedNoticesForAgent,
-    sendOwnerNotice, setActiveThreadGuest, conversations, sendMessage, openThread,
+    sendOwnerNotice, setActiveThreadGuest, conversations: activeConversations, sendMessage, openThread, openProfile,
+    conversationSyncError,
+    conversationSyncing,
+    chatSyncMode: cloudChatEnabled ? 'live' : 'local',
     toggleTask, startBookingRequest, requestBooking, bookingError, setStatusMessage,
     submitStayReview,
     handleReservationDecision, requestClientReservationAction, handleClientActionDecision, isBookingSubmitting,
     noticeTarget, setNoticeTarget,
-    FIELD_STAFF, currentStaff, currentStaffMember, fieldTasks, fieldMessages: fieldMessagesForStaff,
-    completeFieldTask, assignTask, markFieldMessageRead, replyFieldMessage, dispatchFieldMessage,
-    fieldMessagesAll: fieldMessages, ownerJobUpdates, markOwnerJobRead, openWhatsAppLast, requestBrowserNotifyPermission,
+    FIELD_STAFF: allFieldStaff, currentStaff, currentStaffMember, fieldTasks, fieldMessages: fieldMessagesForStaff,
+    profileForPerson,
+    saveProfile, updateProfileListings,
+    completeFieldTask, assignTask, markFieldMessageRead, replyFieldMessage, dispatchFieldMessage, markAgentRepliesRead,
+    fieldMessagesAll: fieldMessages, ownerJobUpdates, markOwnerJobRead, agentJobUpdates, markAgentJobRead, openWhatsAppLast, requestBrowserNotifyPermission,
     maintenanceBlocks, calendarStart, setCalendarStart,
-};
+    bookmarks, toggleBookmark, isBookmarked,
+    ownerTasks, addOwnerTask, completeOwnerTask,
+    notifPrefs, setNotifPrefs, importListings, shareCatalogueInChat, calendarAlerts, pushCalendarAlert,
+    // Subagent
+    isOperatingAsSubagent, activateSubagent, returnToOwnerPortal, subagents, currentAgentRecord,
+  };
 
   const renderActivePage = () => {
+    if (cloudWorkspaceEnabled && !workspaceReady) {
+      return <div className="view active" role="status">Loading your workspace data from the cloud…</div>;
+    }
+
+    if (activeView === 'profile') return <ProfileView context={{ profilePage, currentRole, go, openListing, openListingEditor, saveProfile, updateProfileListings }} />;
+
     if (currentRole === 'agent') {
-      if (activeView === 'dashboard') return <DashboardView openListingEditor={openListingEditor} go={go} openGuest={openGuest} openReservation={openReservation} pendingRequests={pendingAgentRequests} guestById={guestById} listingById={listingById} />;
+      if (activeView === 'dashboard') return <DashboardView openListingEditor={openListingEditor} go={go} openGuest={openGuest} openReservation={openReservation} pendingRequests={pendingAgentRequests} listings={agentListings} reservations={reservationsForRole} conversationThreads={conversationThreads} guestById={guestById} listingById={listingById} greetingName={currentAgentRecord?.name || agentByIdFull(currentAgent)?.name || 'there'} isOperatingAsSubagent={isOperatingAsSubagent} />;
       if (activeView === 'calendar') return <CalendarView mode="agent" listings={listings} renderCalendarGrid={renderCalendarGrid} startDate={calendarStart} onChangeStartDate={setCalendarStart} onOpenMaintenance={startMaintenanceBlock} />;
+      if (activeView === 'listing-import') return <ListingImportView context={viewContext} />;
+      if (activeView === 'notif-settings') return <NotifSettingsView context={viewContext} />;
       return <AgentViews view={activeView} context={viewContext} />;
     }
 
+
     if (currentRole === 'owner') {
       if (activeView === 'owner-calendar') return <CalendarView mode="owner" listings={ownerListings} renderCalendarGrid={renderCalendarGrid} startDate={calendarStart} onChangeStartDate={setCalendarStart} onOpenMaintenance={startMaintenanceBlock} />;
+      if (activeView === 'listing-import') return <ListingImportView context={viewContext} />;
+      if (activeView === 'notif-settings') return <NotifSettingsView context={viewContext} />;
       return <OwnerViews view={activeView} context={viewContext} />;
     }
 
@@ -1685,6 +2400,7 @@ function App() {
     }
 
 if (activeView === 'client-calendar') return <CalendarView mode="client" listings={listings} renderCalendarGrid={renderCalendarGrid} startDate={calendarStart} onChangeStartDate={setCalendarStart} />;
+    if (activeView === 'notif-settings') return <NotifSettingsView context={viewContext} />;
     return <ClientViews view={activeView} context={viewContext} />;
   };
 
@@ -1708,6 +2424,12 @@ if (activeView === 'client-calendar') return <CalendarView mode="client" listing
         const unread = (conversationThreads || []).reduce((n, t) => n + (t.unread || 0), 0);
         return { ...item, badge: unread || undefined };
       }
+      if (item.view === 'client-messages') {
+        const unread = activeConversations
+          .filter((conversation) => conversation.guest === currentGuestClient)
+          .reduce((count, conversation) => count + (conversation.unreadGuest || 0), 0);
+        return { ...item, badge: unread || undefined };
+      }
       if (item.view === 'tasks') {
         const open = (reservations || []).reduce(
           (n, r) => n + (r.tasks || []).filter((t) => !t.done).length,
@@ -1726,7 +2448,11 @@ if (activeView === 'client-calendar') return <CalendarView mode="client" listing
         return { ...item, badge: (maintenanceBlocks?.length) || undefined };
       }
       if (item.view === 'agent-field-replies') {
-        const n = (fieldMessages || []).filter((m) => (m.replies || []).length > 0).length;
+        const n = (fieldMessages || []).filter(
+          (m) => m.fromRole === 'agent'
+            && m.fromId === currentAgent
+            && (m.replies || []).some((reply) => !reply.readByAgent),
+        ).length;
         return { ...item, badge: n || undefined };
       }
       if (item.view === 'owner-job-updates') {
@@ -1742,28 +2468,49 @@ if (activeView === 'client-calendar') return <CalendarView mode="client" listing
     }),
   }));
 
+  // Auth gate — show login until signed in or user chooses demo/offline
+  if (!isTestEnv && !demoMode && authSession === null) {
+    return (
+      <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', background: 'var(--bg, #f6f4ef)' }}>
+        <div className="readonly-note">Connecting…</div>
+      </div>
+    );
+  }
+  if (!isTestEnv && !demoMode && !authSession) {
+    return (
+      <AuthScreen
+        onAuthenticated={(session) => setAuthSession(session)}
+        onContinueDemo={() => {
+          setDemoMode(true);
+          setAuthSession(false);
+        }}
+      />
+    );
+  }
+
   return (
     <div className={`app ${currentRole}`}>
       <TopBar
         currentRole={currentRole}
+        isDemoMode={demoMode || isTestEnv}
         currentOwner={currentOwner}
         currentGuestClient={currentGuestClient}
         currentAgent={currentAgent}
         currentStaff={currentStaff}
         setRole={setRole}
-        ownerById={ownerById}
-        guestById={guestById}
-        fieldStaffById={fieldStaffById}
+        ownerById={ownerByIdFull}
+        guestById={guestByIdFull}
+        fieldStaffById={fieldStaffByIdFull}
         BRAND_TAG={BRAND_TAG}
         SEARCH_LABEL={SEARCH_LABEL}
-        AGENTS={AGENTS}
-        GUESTS={GUESTS}
-        OWNERS={OWNERS}
-        FIELD_STAFF={FIELD_STAFF}
-        setCurrentOwner={setCurrentOwner}
-        setCurrentGuestClient={setCurrentGuestClient}
-        setCurrentAgent={setCurrentAgent}
-        setCurrentStaff={setCurrentStaff}
+        AGENTS={allAgents}
+        GUESTS={allGuests}
+        OWNERS={allOwners}
+        FIELD_STAFF={allFieldStaff}
+        setCurrentOwner={(id) => selectProfilePersona('owner', id, setCurrentOwner)}
+        setCurrentGuestClient={(id) => selectProfilePersona('client', id, setCurrentGuestClient)}
+        setCurrentAgent={(id) => selectProfilePersona('agent', id, setCurrentAgent)}
+        setCurrentStaff={(id) => selectProfilePersona('field', id, setCurrentStaff)}
         isSidebarOpen={isSidebarOpen}
         onToggleSidebar={() => setIsSidebarOpen((isOpen) => !isOpen)}
         searchQuery={searchQuery}
@@ -1777,6 +2524,17 @@ if (activeView === 'client-calendar') return <CalendarView mode="client" listing
         onSearchBlur={() => window.setTimeout(() => setIsSearchOpen(false), 150)}
         onSearchSelect={selectSearchResult}
         onCloseSearch={() => setIsSearchOpen(false)}
+        isOperatingAsSubagent={isOperatingAsSubagent}
+        currentAgentRecord={currentAgentRecord}
+        profileNameOverride={topbarAuthProfile?.name || topbarSavedProfile.name}
+        profilePhotoURL={topbarAuthProfile?.photoURL || topbarSavedProfile.photoURL}
+        returnToOwnerPortal={returnToOwnerPortal}
+        onOpenProfile={() => {
+          if (currentRole === 'agent') openProfile('agent', currentAgent, currentAgentRecord || authSession?.profile);
+          if (currentRole === 'owner') openProfile('owner', currentOwner, ownerById(currentOwner) || authSession?.profile);
+          if (currentRole === 'client') openProfile('client', currentGuestClient, guestById(currentGuestClient) || authSession?.profile);
+          if (currentRole === 'field') openProfile('field', currentStaff, currentStaffMember || authSession?.profile);
+        }}
       />
 
       <Sidebar
@@ -1790,9 +2548,13 @@ if (activeView === 'client-calendar') return <CalendarView mode="client" listing
 
       <div className="main">
         {storageErrors.map((error) => <div key={error} className="app-alert" role="alert">{error}</div>)}
+        {cloudSyncError && <div className="app-alert" role="alert">Cloud sync failed: {cloudSyncError}</div>}
+        {cloudWorkspaceEnabled && !workspaceReady && <div className="app-status" role="status">Syncing your workspace data…</div>}
         {reservationError && <div className="app-alert" role="alert">{reservationError}</div>}
         {statusMessage && <div className="app-status" role="status">{statusMessage}</div>}
-        {renderActivePage()}
+        <Suspense fallback={<div className="view active" role="status">Loading view…</div>}>
+          {renderActivePage()}
+        </Suspense>
       </div>
 
       <Drawer

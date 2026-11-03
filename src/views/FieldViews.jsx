@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import Icon from '../components/Icon';
+import ProfileAvatar from '../components/ProfileAvatar';
 import { CAL_DAYS } from '../data';
 
 function addDays(date, days) {
@@ -30,6 +31,7 @@ function FieldTodayView({ context }) {
   const [filter, setFilter] = useState('open');
   const [busyKey, setBusyKey] = useState('');
   const [noteDraft, setNoteDraft] = useState({});
+  const [photoDraft, setPhotoDraft] = useState({}); // key -> dataURL[]
 
   const staff = currentStaffMember;
   const filtered = fieldTasks.filter((t) => {
@@ -41,14 +43,20 @@ function FieldTodayView({ context }) {
 
   const openCount = fieldTasks.filter((t) => !t.done).length;
   const overdueCount = fieldTasks.filter((t) => t.overdue && !t.done).length;
+  const dueTodayCount = fieldTasks.filter((task) => !task.done && task.dueDate === new Date().toISOString().slice(0, 10)).length;
   const unread = [...fieldMessages].filter((m) => !m.read).sort((a, b) => b.at.localeCompare(a.at));
 
   const onComplete = async (task) => {
     const key = `${task.resId}-${task.taskIndex}`;
     setBusyKey(key);
     try {
-      await completeFieldTask(task.resId, task.taskIndex, noteDraft[key] || '');
+      await completeFieldTask(task.resId, task.taskIndex, noteDraft[key] || '', photoDraft[key] || []);
       setNoteDraft((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      setPhotoDraft((prev) => {
         const next = { ...prev };
         delete next[key];
         return next;
@@ -58,10 +66,32 @@ function FieldTodayView({ context }) {
     }
   };
 
+  const addProofPhoto = (key, file) => {
+    if (!file || !file.type.startsWith('image/')) return;
+    const current = photoDraft[key] || [];
+    if (current.length >= 5) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      setPhotoDraft((prev) => ({
+        ...prev,
+        [key]: [...(prev[key] || []), reader.result].slice(0, 5),
+      }));
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const removeProofPhoto = (key, index) => {
+    setPhotoDraft((prev) => ({
+      ...prev,
+      [key]: (prev[key] || []).filter((_, i) => i !== index),
+    }));
+  };
+
   return (
     <div className="view active field-view">
-      <div className="field-hero">
+      <div className="field-hero dashboard-hero field-dashboard-hero">
         <div className="field-greeting">
+          <div className="dashboard-eyebrow">On-site dashboard</div>
           <h1>Hi, {staff?.name?.split(' ')[0] || 'there'}</h1>
           <div className="field-role-line">
             {openCount === 0
@@ -69,6 +99,12 @@ function FieldTodayView({ context }) {
               : `${openCount} open job${openCount === 1 ? '' : 's'}${overdueCount ? ` · ${overdueCount} overdue` : ''}`}
           </div>
         </div>
+      </div>
+      <div className="field-dashboard-metrics">
+        <div className="card field-dashboard-metric"><span className="field-dashboard-metric-icon">✓</span><div><b>{openCount}</b><small>Open jobs</small></div></div>
+        <div className="card field-dashboard-metric"><span className="field-dashboard-metric-icon is-warning">!</span><div><b>{overdueCount}</b><small>Overdue</small></div></div>
+        <div className="card field-dashboard-metric"><span className="field-dashboard-metric-icon">◷</span><div><b>{dueTodayCount}</b><small>Due today</small></div></div>
+        <div className="card field-dashboard-metric"><span className="field-dashboard-metric-icon">{unread.length}</span><div><b>{unread.length}</b><small>Unread updates</small></div></div>
       </div>
 
       {/* Unread alerts on home so they are not buried */}
@@ -173,11 +209,56 @@ function FieldTodayView({ context }) {
                     onChange={(e) => setNoteDraft((prev) => ({ ...prev, [key]: e.target.value }))}
                     maxLength={300}
                   />
+                  <div style={{ marginTop: 8 }}>
+                    <div className="readonly-note" style={{ marginBottom: 6 }}>
+                      Proof photos (optional, max 5) — {(photoDraft[key] || []).length}/5
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                      {(photoDraft[key] || []).map((src, i) => (
+                        <div key={i} style={{ position: 'relative' }}>
+                          <img src={src} alt={`Proof ${i + 1}`} style={{ width: 64, height: 64, objectFit: 'cover', borderRadius: 8 }} />
+                          <button
+                            type="button"
+                            className="btn btn-ghost"
+                            style={{ position: 'absolute', top: -6, right: -6, padding: '2px 6px', fontSize: 11 }}
+                            onClick={() => removeProofPhoto(key, i)}
+                            aria-label={`Remove photo ${i + 1}`}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      ))}
+                      {(photoDraft[key] || []).length < 5 && (
+                        <>
+                          <input
+                            id={`proof-upload-${key}`}
+                            type="file"
+                            accept="image/*"
+                            capture="environment"
+                            style={{ display: 'none' }}
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              if (file) addProofPhoto(key, file);
+                              e.target.value = '';
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-ghost"
+                            onClick={() => document.getElementById(`proof-upload-${key}`)?.click()}
+                          >
+                            + Add picture
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
                   <button
                     type="button"
                     className="btn btn-primary field-complete-btn"
                     disabled={busyKey === key}
                     onClick={() => onComplete(task)}
+                    style={{ marginTop: 10 }}
                   >
                     {busyKey === key ? 'Saving…' : 'Mark done'}
                   </button>
@@ -185,6 +266,13 @@ function FieldTodayView({ context }) {
               )}
               {task.done && task.completionNote && (
                 <div className="field-notes">Note: {task.completionNote}</div>
+              )}
+              {task.done && task.proofPhotos?.length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
+                  {task.proofPhotos.map((src, i) => (
+                    <img key={i} src={src} alt={`Proof ${i + 1}`} style={{ width: 72, height: 72, objectFit: 'cover', borderRadius: 8 }} />
+                  ))}
+                </div>
               )}
             </article>
           );
@@ -201,6 +289,8 @@ function FieldMessagesView({ context }) {
     replyFieldMessage,
     listingById,
     currentStaffMember,
+    openProfile,
+    profileForPerson,
   } = context;
   const [replyDraft, setReplyDraft] = useState({});
   const [busyId, setBusyId] = useState('');
@@ -248,7 +338,21 @@ function FieldMessagesView({ context }) {
             >
               <div className="field-msg-top">
                 <span className="field-msg-from">
-                  {isMaint ? 'Blocked dates' : msg.fromName}
+                  {isMaint ? 'Blocked dates' : msg.fromRole === 'agent' || msg.fromRole === 'owner' ? (
+                    <button
+                      type="button"
+                      className="profile-sender-link"
+                      aria-label={`View ${msg.fromName}'s profile`}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        if (!msg.read) markFieldMessageRead(msg.id);
+                        openProfile(msg.fromRole, msg.fromId, { name: msg.fromName });
+                      }}
+                    >
+                      <ProfileAvatar person={profileForPerson?.(msg.fromRole, msg.fromId, { name: msg.fromName })} />
+                      {msg.fromName}
+                    </button>
+                  ) : msg.fromName}
                   <span className="field-msg-role">
                     {' '}· {isMaint ? 'schedule update' : msg.fromRole === 'owner' ? 'owner' : msg.type === 'broadcast' ? 'everyone' : 'office'}
                   </span>

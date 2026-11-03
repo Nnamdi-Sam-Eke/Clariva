@@ -1,0 +1,249 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+    function uid() {
+      return request.auth.uid;
+    }
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(uid())).data;
+    }
+    function role() {
+      return signedIn() ? userDoc().role : null;
+    }
+    function isAgent() {
+      return role() == 'agent' || role() == 'subagent';
+    }
+    function isOwner() {
+      return role() == 'owner';
+    }
+    function isClient() {
+      return role() == 'client';
+    }
+    function isField() {
+      return role() == 'field';
+    }
+    function isSubagent() {
+      return role() == 'subagent';
+    }
+    function agentProfileId() {
+      return userDoc().get('agentProfileId', uid());
+    }
+    function guestProfileId() {
+      return userDoc().get('guestProfileId', uid());
+    }
+    function ownerProfileId() {
+      return userDoc().get('ownerProfileId', uid());
+    }
+    function canClientReadAssignedAgent(data, userId) {
+      return isClient() &&
+        userDoc().get('assignedAgentProfileId', '') != '' &&
+        data.get('agentProfileId', userId) == userDoc().get('assignedAgentProfileId', '') &&
+        data.role in ['agent', 'subagent'];
+    }
+    function isConversationParticipant(data) {
+      return signedIn() && (
+        data.get('agentUid', '') == uid() ||
+        data.get('guestUid', '') == uid() ||
+        ((isAgent() || isSubagent()) && data.get('agentId', '') == agentProfileId()) ||
+        (isClient() && data.get('guestId', '') == guestProfileId())
+      );
+    }
+    function validAgentAccount(agentUid, agentId) {
+      return agentUid is string && agentId is string &&
+        get(/databases/$(database)/documents/users/$(agentUid)).data.role in ['agent', 'subagent'] &&
+        get(/databases/$(database)/documents/users/$(agentUid)).data.get('agentProfileId', agentUid) == agentId;
+    }
+    function validGuestAccount(guestUid, guestId) {
+      return guestUid is string && guestId is string &&
+        get(/databases/$(database)/documents/users/$(guestUid)).data.role == 'client' &&
+        get(/databases/$(database)/documents/users/$(guestUid)).data.get('guestProfileId', guestUid) == guestId;
+    }
+    function guestAssignedToAgent(guestUid, agentId) {
+      return get(/databases/$(database)/documents/users/$(guestUid)).data.get('assignedAgentProfileId', '') == agentId;
+    }
+    function validInitialConversation(data, sender) {
+      return data.messages is list &&
+        data.messages.size() == 1 &&
+        data.messages[0].sender == sender &&
+        data.messages[0].text is string &&
+        data.messages[0].text.size() > 0 &&
+        data.messages[0].text.size() <= 2000 &&
+        data.unreadAgent == (sender == 'guest' ? 1 : 0) &&
+        data.unreadGuest == (sender == 'agent' ? 1 : 0) &&
+        data.lastMessage == data.messages[0].text;
+    }
+    function canCreateConversation(data) {
+      return (
+        (isAgent() || isSubagent()) &&
+        data.agentUid == uid() &&
+        data.agentId == agentProfileId() &&
+        validGuestAccount(data.guestUid, data.guestId) &&
+        guestAssignedToAgent(data.guestUid, data.agentId) &&
+        validInitialConversation(data, 'agent')
+      ) || (
+        isClient() &&
+        data.guestUid == uid() &&
+        data.guestId == guestProfileId() &&
+        data.agentId == userDoc().get('assignedAgentProfileId', '') &&
+        validAgentAccount(data.agentUid, data.agentId) &&
+        validInitialConversation(data, 'guest')
+      );
+    }
+    function validMessageAppend(data, sender) {
+      return data.messages is list &&
+        resource.data.get('messages', []) is list &&
+        data.messages.size() == resource.data.get('messages', []).size() + 1 &&
+        data.messages.hasAll(resource.data.get('messages', [])) &&
+        data.messages[data.messages.size() - 1].sender == sender &&
+        data.messages[data.messages.size() - 1].text is string &&
+        data.messages[data.messages.size() - 1].text.size() > 0 &&
+        data.messages[data.messages.size() - 1].text.size() <= 2000 &&
+        data.unreadAgent == (sender == 'guest' ? resource.data.get('unreadAgent', 0) + 1 : 0) &&
+        data.unreadGuest == (sender == 'agent' ? resource.data.get('unreadGuest', 0) + 1 : 0) &&
+        data.lastMessage == data.messages[data.messages.size() - 1].text;
+    }
+    function validReadReceipt(data, unreadField) {
+      return data.messages == resource.data.get('messages', []) &&
+        data[unreadField] == 0 &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([unreadField, 'updatedAt']);
+    }
+    function canUpdateConversation(data) {
+      return (
+        ((isAgent() || isSubagent()) &&
+          resource.data.get('agentUid', uid()) == uid() &&
+          resource.data.get('agentId', agentProfileId()) == agentProfileId() &&
+          (validReadReceipt(data, 'unreadAgent') ||
+            (request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'messages', 'lastMessage', 'unreadAgent', 'unreadGuest', 'updatedAt',
+              'guestUid', 'guestId', 'agentUid', 'agentId'
+            ]) &&
+              data.agentUid == uid() &&
+              data.agentId == agentProfileId() &&
+              data.guestUid == resource.data.get('guestUid', data.guestUid) &&
+              data.guestId == resource.data.get('guestId', data.guestId) &&
+              validGuestAccount(data.guestUid, data.guestId) &&
+              validMessageAppend(data, 'agent')
+            )
+          )
+        ) || (
+          isClient() &&
+          resource.data.get('guestUid', uid()) == uid() &&
+          resource.data.get('guestId', guestProfileId()) == guestProfileId() &&
+          (validReadReceipt(data, 'unreadGuest') ||
+            (request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'messages', 'lastMessage', 'unreadAgent', 'unreadGuest', 'updatedAt',
+              'guestUid', 'guestId', 'agentUid', 'agentId'
+            ]) &&
+              data.guestUid == uid() &&
+              data.guestId == guestProfileId() &&
+              data.agentUid == resource.data.get('agentUid', data.agentUid) &&
+              data.agentId == resource.data.get('agentId', data.agentId) &&
+              validAgentAccount(data.agentUid, data.agentId) &&
+              validMessageAppend(data, 'guest')
+            )
+          )
+        )
+      );
+    }
+
+    // users/{uid} — profile for every signed-in person
+    match /users/{userId} {
+      allow read: if signedIn() && (
+        userId == uid() || isAgent() || isOwner() ||
+        canClientReadAssignedAgent(resource.data, userId)
+      );
+      allow create: if signedIn() && userId == uid() &&
+        request.resource.data.role in ['agent', 'owner', 'client', 'field', 'subagent'] &&
+        !request.resource.data.keys().hasAny(['assignedAgentUid', 'assignedAgentProfileId']) &&
+        (request.resource.data.role != 'agent' ||
+          request.resource.data.get('agentProfileId', uid()) == uid()) &&
+        (request.resource.data.role != 'owner' ||
+          request.resource.data.get('ownerProfileId', uid()) == uid()) &&
+        (request.resource.data.role != 'client' ||
+          request.resource.data.get('guestProfileId', uid()) == uid());
+      allow update: if signedIn() && userId == uid() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'name', 'email', 'bio', 'location', 'photoURL', 'listingIds', 'updatedAt'
+        ]) &&
+        (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['listingIds']) ||
+          (request.resource.data.listingIds is list &&
+            request.resource.data.listingIds.size() <= 100));
+      allow delete: if false;
+    }
+
+    // listings — scoped by agentId / ownerId
+    match /listings/{listingId} {
+      allow read: if signedIn() && (
+        isAgent() || isSubagent() ||
+        (isOwner() && resource.data.ownerId == ownerProfileId()) ||
+        (isClient() && resource.data.published == true) ||
+        isField()
+      );
+      allow create: if signedIn() && (
+        ((isAgent() || isSubagent()) && request.resource.data.agentId == agentProfileId()) ||
+        (isOwner() && request.resource.data.ownerId == ownerProfileId())
+      );
+      allow update: if signedIn() && (
+        ((isAgent() || isSubagent()) &&
+          resource.data.agentId == agentProfileId() &&
+          request.resource.data.agentId == agentProfileId()) ||
+        (isOwner() &&
+          resource.data.ownerId == ownerProfileId() &&
+          request.resource.data.ownerId == ownerProfileId())
+      );
+      allow delete: if signedIn() && (
+        (isAgent() || isSubagent()) && resource.data.agentId == agentProfileId() ||
+        isOwner() && resource.data.ownerId == ownerProfileId()
+      );
+    }
+
+    // reservations — guest, agent, owner visibility
+    match /reservations/{resId} {
+      allow read: if signedIn() && (
+        isAgent() || isSubagent() || isField() ||
+        (isOwner() && resource.data.ownerId == ownerProfileId()) ||
+        (isClient() && resource.data.guestId == guestProfileId())
+      );
+      allow create, update, delete: if false;
+    }
+
+    // notices between owners and agents
+    match /notices/{noticeId} {
+      allow read: if signedIn() && (
+        isAgent() || isSubagent() ||
+        (isOwner() && resource.data.ownerId == uid())
+      );
+      allow create, update: if signedIn() && (isAgent() || isSubagent() || isOwner());
+      allow delete: if signedIn() && (isAgent() || isSubagent() || isOwner());
+    }
+
+    // conversations / messages
+    match /conversations/{convId} {
+      allow read: if isConversationParticipant(resource.data);
+      allow create: if signedIn() && canCreateConversation(request.resource.data);
+      allow update: if isConversationParticipant(resource.data) && canUpdateConversation(request.resource.data);
+      allow delete: if false;
+    }
+
+    // field tasks / messages
+    match /fieldTasks/{taskId} {
+      allow read, write: if signedIn() && (isAgent() || isSubagent() || isField() || isOwner());
+    }
+
+    // maintenance blocks
+    match /maintenanceBlocks/{blockId} {
+      allow read: if signedIn();
+      allow write: if signedIn() && (isAgent() || isSubagent() || isOwner());
+    }
+
+    // subagent profiles (linked to an owner)
+    match /subagents/{subId} {
+      allow read: if signedIn();
+      allow create, update: if signedIn() && (isOwner() || isSubagent());
+      allow delete: if signedIn() && isOwner();
+    }
+  }
+}

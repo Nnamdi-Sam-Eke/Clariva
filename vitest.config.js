@@ -7,5 +7,6 @@ export default mergeConfig(viteConfig, defineConfig({
     environment: 'jsdom',
     setupFiles: './src/test/setup.js',
     restoreMocks: true,
+    exclude: ['tests/**', '**/node_modules/**', '**/dist/**'],
   },
 }));

@@ -1,15 +1,26 @@
 import { useState } from 'react';
 import Icon from '../components/Icon';
+import ProfileAvatar from '../components/ProfileAvatar';
+import ListingCatalogue from '../components/ListingCatalogue';
 
 function ClientNotificationList({ notifications = [], markClientNotificationRead }) {
   if (!notifications.length) return null;
+  const unreadCount = notifications.filter((notification) => !notification.read).length;
   return (
     <section className="attention client-notifications" aria-labelledby="client-notifications-heading">
-      <div className="attention-head"><h2 id="client-notifications-heading">Booking updates</h2></div>
-      <div className="card">
+      <div className="client-notifications-head">
+        <div>
+          <div className="dashboard-eyebrow">Trip updates</div>
+          <h2 id="client-notifications-heading">Booking updates</h2>
+        </div>
+        {unreadCount > 0 && <span className="client-notification-count">{unreadCount} new</span>}
+      </div>
+      <div className="card client-notification-list">
         {notifications.map((notification) => (
-          <div className={`client-notification${notification.read ? '' : ' unread'}`} key={notification.id}>
-            <span className={`dot ${notification.read ? 'teal' : 'red'}`} aria-hidden="true" />
+          <article className={`client-notification${notification.read ? '' : ' unread'}`} key={notification.id}>
+            <span className={`client-notification-icon${notification.read ? '' : ' is-unread'}`} aria-hidden="true">
+              {notification.read ? '✓' : '!'}
+            </span>
             <div className="client-notification-content">
               <p>{notification.message}</p>
               <time dateTime={notification.createdAt}>{new Date(notification.createdAt).toLocaleString()}</time>
@@ -19,7 +30,7 @@ function ClientNotificationList({ notifications = [], markClientNotificationRead
               className="btn btn-ghost"
               onClick={() => markClientNotificationRead(notification.id)}
             >Mark as read</button>}
-          </div>
+          </article>
         ))}
       </div>
     </section>
@@ -74,7 +85,7 @@ function ClientStayCard({ reservation, listing, fmtDate, dayIndex, go, openListi
   return (
     <article className="card client-stay-card">
       <div className="client-stay-head">
-        <div>
+        <div className="client-stay-primary">
           <div className="eyebrow">{reservation.status === 'pending' ? 'BOOKING REQUEST' : reservation.status === 'rejected' ? 'REQUEST DECLINED' : reservation.status === 'confirmed' && reservation.dateReserved ? 'CONFIRMED STAY' : 'STAY'}</div>
           <button className="chip-link listing-name" type="button" onClick={() => openListing(listing?.id)}>{listing?.name || 'Listing'}</button>
           <div className="client-stay-dates">{fmtDate(reservation.in)} → {fmtDate(reservation.out)} · {nights} nights · {reservation.guestCount || 1} guest{reservation.guestCount === 1 ? '' : 's'}</div>
@@ -82,9 +93,9 @@ function ClientStayCard({ reservation, listing, fmtDate, dayIndex, go, openListi
         <span className={`pill pill-${reservation.status}`}>{statusLabel}</span>
       </div>
       <div className="client-stay-meta">
-        <span>Reservation <b className="mono">{reservation.id}</b></span>
-        <span>Payment <b>${reservation.paid.toLocaleString()}</b> · {reservation.paidStatus}</span>
-        {reservation.status === 'confirmed' && reservation.dateReserved && <span>Digital door code <b className="mono">{(2000 + parseInt(reservation.id.slice(-2), 10)).toString().slice(0, 4)}</b></span>}
+        <span className="client-stay-meta-item"><small>Reservation</small><b className="mono">{reservation.id}</b></span>
+        <span className="client-stay-meta-item"><small>Payment</small><b>${reservation.paid.toLocaleString()} · {reservation.paidStatus}</b></span>
+        {reservation.status === 'confirmed' && reservation.dateReserved && <span className="client-stay-meta-item"><small>Digital door code</small><b className="mono">{(2000 + parseInt(reservation.id.slice(-2), 10)).toString().slice(0, 4)}</b></span>}
       </div>
       {reservation.status === 'confirmed' && reservation.dateReserved && <p className="client-stay-note">Confirmed by your agent.</p>}
       {reservation.request && reservation.request !== '—' && <p className="client-stay-note">{reservation.request}</p>}
@@ -171,7 +182,7 @@ function ClientStayCard({ reservation, listing, fmtDate, dayIndex, go, openListi
 export function ClientBookingView({ context }) {
   const {
     RESERVATIONS, currentGuestClient, dayIndex, fmtDate, go, listingById, openListing,
-    clientNotifications, markClientNotificationRead, requestClientReservationAction,
+    requestClientReservationAction,
     reviews = [], submitStayReview,
   } = context;
   const stays = RESERVATIONS
@@ -180,20 +191,42 @@ export function ClientBookingView({ context }) {
   const today = new Date().toISOString().slice(0, 10);
   const upcomingStays = stays.filter((reservation) => reservation.out >= today);
   const pastStays = stays.filter((reservation) => reservation.out < today);
+  const pendingRequests = stays.filter((reservation) => reservation.status === 'pending').length;
+  const confirmedUpcoming = upcomingStays.filter((reservation) => reservation.status === 'confirmed');
+  const [upcomingExpanded, setUpcomingExpanded] = useState(true);
+  const [pastExpanded, setPastExpanded] = useState(true);
+
   return (
     <div className="view active">
-      <ClientNotificationList notifications={clientNotifications} markClientNotificationRead={markClientNotificationRead} />
-      <div className="page-head">
+      <div className="dashboard-hero client-dashboard-hero">
         <div>
+          <div className="dashboard-eyebrow">Guest dashboard</div>
           <h1 className="page-title">My stays</h1>
           <div className="page-sub">Review upcoming and past bookings, or ask your agent to change or cancel a confirmed stay.</div>
         </div>
         <button className="btn btn-primary" type="button" onClick={() => go('client-explore')}>Explore stays</button>
       </div>
+      <div className="kpi-row dashboard-metrics client-dashboard-metrics">
+        <div className="card kpi"><div className="kpi-label">Upcoming stays</div><div className="kpi-value mono-num">{confirmedUpcoming.length}</div><div className="kpi-footnote">Confirmed and coming up</div></div>
+        <div className="card kpi"><div className="kpi-label">Booking requests</div><div className="kpi-value mono-num">{pendingRequests}</div><div className="kpi-footnote">Waiting for confirmation</div></div>
+        <div className="card kpi"><div className="kpi-label">Past stays</div><div className="kpi-value mono-num">{pastStays.length}</div><div className="kpi-footnote">Your trip history</div></div>
+      </div>
       <section className="client-stay-section" aria-labelledby="upcoming-stays-heading">
-        <div className="attention-head"><h2 id="upcoming-stays-heading">Upcoming stays</h2></div>
-        {upcomingStays.length
-          ? <div className="client-stay-list">{upcomingStays.map((reservation) => (
+        <div className="dashboard-section-head">
+          <div className="client-stay-section-title"><h2 id="upcoming-stays-heading">Upcoming stays</h2><p>Your next trips and booking requests.</p></div>
+          <span className="client-stay-count">{upcomingStays.length}</span>
+          <button
+            type="button"
+            className="client-stay-collapse"
+            aria-expanded={upcomingExpanded}
+            aria-controls="upcoming-stays-content"
+            onClick={() => setUpcomingExpanded((expanded) => !expanded)}
+          >{upcomingExpanded ? 'Hide' : 'Show'} <span aria-hidden="true">{upcomingExpanded ? '⌃' : '⌄'}</span></button>
+          <button type="button" className="chip-link" onClick={() => go('client-calendar')}>Open calendar →</button>
+        </div>
+        {upcomingExpanded && <div id="upcoming-stays-content">
+          {upcomingStays.length
+            ? <div className="client-stay-list">{upcomingStays.map((reservation) => (
             <ClientStayCard
               key={reservation.id}
               reservation={reservation}
@@ -207,12 +240,24 @@ export function ClientBookingView({ context }) {
               submitStayReview={submitStayReview}
             />
           ))}</div>
-          : <div className="card empty-notifications">No upcoming stays yet — browse Explore Stays to book one.</div>}
+            : <div className="card empty-notifications">No upcoming stays yet — browse Explore Stays to book one.</div>}
+        </div>}
       </section>
       <section className="client-stay-section" aria-labelledby="past-stays-heading">
-        <div className="attention-head"><h2 id="past-stays-heading">Past stays</h2></div>
-        {pastStays.length
-          ? <div className="client-stay-list">{pastStays.map((reservation) => (
+        <div className="dashboard-section-head">
+          <div className="client-stay-section-title"><h2 id="past-stays-heading">Past stays</h2><p>Places you’ve already visited.</p></div>
+          <span className="client-stay-count">{pastStays.length}</span>
+          <button
+            type="button"
+            className="client-stay-collapse"
+            aria-expanded={pastExpanded}
+            aria-controls="past-stays-content"
+            onClick={() => setPastExpanded((expanded) => !expanded)}
+          >{pastExpanded ? 'Hide' : 'Show'} <span aria-hidden="true">{pastExpanded ? '⌃' : '⌄'}</span></button>
+        </div>
+        {pastExpanded && <div id="past-stays-content">
+          {pastStays.length
+            ? <div className="client-stay-list">{pastStays.map((reservation) => (
             <ClientStayCard
               key={reservation.id}
               reservation={reservation}
@@ -226,7 +271,8 @@ export function ClientBookingView({ context }) {
               submitStayReview={submitStayReview}
             />
           ))}</div>
-          : <div className="card empty-notifications">Your completed stays will appear here.</div>}
+            : <div className="card empty-notifications">Your completed stays will appear here.</div>}
+        </div>}
       </section>
     </div>
   );
@@ -250,25 +296,45 @@ export function ClientNotificationsView({ context }) {
 }
 
 export function ClientMessagesView({ context }) {
-  const { AGENTS, CAL_START, GUESTS, INBOX_THREADS, RESERVATIONS, activeThreadGuest, agentById, agentListings, agentOwners, currentAgent, currentGuestClient, currentOwner, currentRole, dayIndex, fmtDate, go, guestById, listingById, listings, notices, openGuest, openGuestThread, openListing, openListingEditor, openReservation, ownerAgents, ownerById, ownerLabel, ownerListings, ownerReservations, receivedNoticesForAgent, sendOwnerNotice, setActiveThreadGuest, conversations, sendMessage } = context;
+  const { AGENTS, CAL_START, GUESTS, INBOX_THREADS, RESERVATIONS, activeThreadGuest, agentById, agentListings, agentOwners, currentAgent, currentGuestClient, currentOwner, currentRole, dayIndex, fmtDate, go, guestById, listingById, listings, notices, openGuest, openGuestThread, openListing, openListingEditor, openReservation, ownerAgents, ownerById, ownerLabel, ownerListings, ownerReservations, receivedNoticesForAgent, sendOwnerNotice, setActiveThreadGuest, conversations, sendMessage, conversationSyncError, conversationSyncing, chatSyncMode, openProfile } = context;
   
 
     const g = guestById(currentGuestClient);
-    const messages = conversations.find((conversation) => conversation.guest === currentGuestClient)?.messages || [];
-    const agent = AGENTS.find((a) => a.id === listingById(RESERVATIONS.find((r) => r.guest === currentGuestClient)?.listing || 'L1')?.agentId);
-    const handleSubmit = (event) => {
+    const conversation = conversations.find((item) => item.guest === currentGuestClient);
+    const messages = conversation?.messages || [];
+    const reservation = RESERVATIONS.find((item) => item.guest === currentGuestClient);
+    const listing = reservation ? listingById(reservation.listing) : null;
+    const agentId = conversation?.agentId || reservation?.agentId || listing?.agentId;
+    const agent = AGENTS.find((item) => item.id === agentId)
+      || (agentId ? { id: agentId, name: conversation?.agentName || 'Your agent', role: 'Host' } : null);
+    const handleSubmit = async (event) => {
       event.preventDefault();
       const form = event.currentTarget;
       const message = new FormData(form).get('message');
-      if (sendMessage(currentGuestClient, String(message || ''))) form.reset();
+      if (await sendMessage(currentGuestClient, String(message || ''))) form.reset();
     };
 
     return (
       <div className="view active">
         <div className="page-head"><div><h1 className="page-title">Messages</h1><div className="page-sub">{agent ? `Your conversation with ${agent.name}, your agent` : 'Your conversation with your agent'} — just your thread, not the owner or the shared inbox.</div></div></div>
+        {conversationSyncError && <div className="card" role="alert" style={{ marginBottom: 12, color: 'var(--danger, #b42318)' }}>{conversationSyncError}</div>}
         <div className="card" style={{ height: '480px', display: 'flex', flexDirection: 'column' }}>
-          <div className="thread-header"><span style={{ fontWeight: 600, fontSize: '14px' }}>{agent ? agent.name : 'Your agent'}</span></div>
+          <div className="thread-header">
+            {agent ? (
+              <button
+                type="button"
+                className="profile-chat-link"
+                aria-label={`View ${agent.name}'s profile`}
+                onClick={() => openProfile('agent', agent.id, agent)}
+              >
+                <ProfileAvatar person={agent} />
+                <span>{agent.name}</span>
+              </button>
+            ) : <span style={{ fontWeight: 600, fontSize: '14px' }}>{conversation?.agentName || 'Your agent'}</span>}
+            <span style={{ marginLeft: 'auto' }} className="sync-pill"><span className="sync-dot" />{chatSyncMode === 'live' ? 'Live sync' : 'Demo · this device'}</span>
+          </div>
           <div className="thread-messages" style={{ flex: 1 }} aria-live="polite">
+            {messages.length === 0 && <div className="thread-preview">{conversationSyncing ? 'Loading messages…' : 'Your messages with your agent will appear here.'}</div>}
             {messages.map((message) => (
               <div className={`msg ${message.sender === 'guest' ? 'mine' : 'them'}`} key={message.id}>{message.text}</div>
             ))}
@@ -284,28 +350,57 @@ export function ClientMessagesView({ context }) {
 }
 
 export function ClientExploreView({ context }) {
-  const { AGENTS, CAL_START, GUESTS, INBOX_THREADS, RESERVATIONS, activeThreadGuest, agentById, agentListings, agentOwners, currentAgent, currentGuestClient, currentOwner, currentRole, dayIndex, fmtDate, go, guestById, listingById, listings, notices, openGuest, openGuestThread, openListing, openListingEditor, openReservation, ownerAgents, ownerById, ownerLabel, ownerListings, ownerReservations, receivedNoticesForAgent, sendOwnerNotice, setActiveThreadGuest } = context;
-  
+  const {
+    listings, reservations = [], openListing, toggleBookmark, isBookmarked, startBookingRequest,
+  } = context;
+  return (
+    <ListingCatalogue
+      listings={listings}
+      reservations={reservations}
+      onOpenListing={openListing}
+      onBookmark={toggleBookmark}
+      onBookNow={startBookingRequest}
+      isBookmarked={isBookmarked}
+      title="Explore stays"
+      subtitle="Airbnb-style catalogue — filter by location, price, dates, and type. Save places for later."
+    />
+  );
+}
 
-    return <div className="view active">
-      <div className="page-head"><div><h1 className="page-title">Explore stays</h1><div className="page-sub">Other places you might like to book next — tap a listing to see details.</div></div></div>
-      <div className="explore-grid">
-        {listings.map((l) => (
-          <div key={l.id} className="card listing-card explore-card">
-            <div className="listing-photo"><Icon name="home2" /></div>
-            <div className="listing-body">
-              <button className="chip-link listing-name" type="button" onClick={() => openListing(l.id)}>{l.name}</button>
-              <div className="listing-meta">{l.type}</div>
-              <div className="listing-stats">
-                <span className="price-tag">${l.rate}/night</span>
-                <button className="btn btn-ghost" type="button" onClick={(e) => { e.stopPropagation(); openListing(l.id); }} style={{ padding: '5px 10px', fontSize: '12px' }}>View</button>
+export function ClientSavedView({ context }) {
+  const {
+    listings, openListing, toggleBookmark, isBookmarked, bookmarks = [], go, startBookingRequest,
+  } = context;
+  const saved = listings.filter((l) => bookmarks.includes(l.id));
+  return (
+    <div className="view active">
+      <div className="page-head">
+        <div>
+          <h1 className="page-title">Saved listings</h1>
+          <div className="page-sub">Places you bookmarked from Explore or a shared catalogue. Bookmarks stay on this device (and in your account when signed in).</div>
+        </div>
+        <button className="btn btn-ghost" type="button" onClick={() => go('client-explore')}>Browse more</button>
+      </div>
+      {saved.length === 0 ? (
+        <div className="card" style={{ padding: 24, textAlign: 'center' }}>
+          No saved listings yet. Open Explore Stays and tap ☆ Save on a card.
+        </div>
+      ) : (
+        <div className="explore-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: 16 }}>
+          {saved.map((l) => (
+            <div key={l.id} className="card listing-card" style={{ padding: 12 }}>
+              <button className="chip-link" type="button" onClick={() => openListing(l.id)} style={{ fontWeight: 600, fontSize: 15 }}>{l.name}</button>
+              <div className="readonly-note">{l.type} · ${l.rate}/night</div>
+              <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
+                <button className="btn btn-primary" type="button" onClick={() => openListing(l.id)}>Book now</button>
+                <button className="btn btn-ghost" type="button" onClick={() => toggleBookmark(l.id)}>Remove</button>
               </div>
             </div>
-          </div>
-        ))}
-      </div>
-    </div>;
-  
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export default function ClientViews({ view, context }) {
@@ -314,6 +409,7 @@ export default function ClientViews({ view, context }) {
     case 'client-notifications': return <ClientNotificationsView context={context} />;
     case 'client-messages': return <ClientMessagesView context={context} />;
     case 'client-explore': return <ClientExploreView context={context} />;
+    case 'client-saved': return <ClientSavedView context={context} />;
     default: return null;
   }
 }

@@ -7,6 +7,7 @@ export default function TopBar({
   currentGuestClient,
   currentAgent,
   currentStaff,
+  isDemoMode = false,
   setRole,
   ownerById,
   guestById,
@@ -31,8 +32,25 @@ export default function TopBar({
   onSearchBlur,
   onSearchSelect,
   onCloseSearch,
+  isOperatingAsSubagent = false,
+  currentAgentRecord = null,
+  profileNameOverride = '',
+  profilePhotoURL = '',
+  returnToOwnerPortal = null,
+  onOpenProfile,
 }) {
   const [activeResult, setActiveResult] = useState(0);
+  const brandLabel = isOperatingAsSubagent ? 'Sub-agent' : BRAND_TAG[currentRole];
+  const resolvedProfileName = currentRole === 'agent'
+    ? currentAgentRecord?.name || 'Agent'
+    : currentRole === 'owner'
+      ? ownerById(currentOwner)?.name || 'Owner'
+      : currentRole === 'client'
+        ? guestById(currentGuestClient)?.name || 'Guest'
+        : fieldStaffById?.(currentStaff)?.name || 'On-site';
+  const profileName = profileNameOverride || resolvedProfileName;
+  const profileInitials = profileName.split(/\s+/).map((part) => part[0]).join('').slice(0, 2).toUpperCase();
+  const canOpenProfile = ['agent', 'owner', 'client', 'field'].includes(currentRole);
   const handleSearchKeyDown = (event) => {
     if (event.key === 'Escape') {
       onCloseSearch();
@@ -68,7 +86,7 @@ export default function TopBar({
         <span />
       </button>
       <div className="brand">
-        <span className="brand-mark" />Clariva<span className="brand-role-tag" id="brand-role-tag">{BRAND_TAG[currentRole]}</span>
+        <span className="brand-mark" />Clariva<span className="brand-role-tag" id="brand-role-tag">{brandLabel}</span>
       </div>
       <div className="search-container">
         <div className="search">
@@ -114,43 +132,70 @@ export default function TopBar({
         )}
       </div>
       <div className="topbar-right">
-        <div className="role-switch" id="role-switch" role="group" aria-label="Switch app role">
-          {['agent', 'owner', 'client', 'field'].map((role) => (
-            <button key={role} className={`role-btn ${currentRole === role ? 'active' : ''}`} type="button" data-role={role} onClick={() => setRole(role)}>
-              {role === 'agent' ? 'Agent' : role === 'owner' ? 'Owner' : role === 'client' ? 'Client' : 'On-site'}
-            </button>
-          ))}
-        </div>
-        <select
-          className="role-select"
-          id="role-person-select"
-          aria-label={`Select ${currentRole} account`}
-          value={currentRole === 'owner' ? currentOwner : currentRole === 'client' ? currentGuestClient : currentRole === 'field' ? currentStaff : currentAgent}
-          onChange={(e) => {
-            if (currentRole === 'owner') setCurrentOwner(e.target.value);
-            if (currentRole === 'client') setCurrentGuestClient(e.target.value);
-            if (currentRole === 'agent') setCurrentAgent(e.target.value);
-            if (currentRole === 'field') setCurrentStaff?.(e.target.value);
-          }}
-          style={{ display: 'inline-block' }}
-        >
-          {currentRole === 'owner' && OWNERS.map((o) => <option key={o.id} value={o.id}>Viewing as {o.name}</option>)}
-          {currentRole === 'client' && GUESTS.map((g) => <option key={g.id} value={g.id}>Viewing as {g.name}</option>)}
-          {currentRole === 'agent' && AGENTS.map((a) => <option key={a.id} value={a.id}>Viewing as {a.name}</option>)}
-          {currentRole === 'field' && FIELD_STAFF.map((f) => <option key={f.id} value={f.id}>Viewing as {f.name}</option>)}
-        </select>
+        {isDemoMode && (
+          <>
+            <div className="role-switch" id="role-switch" role="group" aria-label="Switch app role">
+              {['agent', 'owner', 'client', 'field'].map((role) => (
+                <button key={role} className={`role-btn ${currentRole === role ? 'active' : ''}`} type="button" data-role={role} onClick={() => setRole(role)}>
+                  {role === 'agent' ? 'Agent' : role === 'owner' ? 'Owner' : role === 'client' ? 'Client' : 'On-site'}
+                </button>
+              ))}
+            </div>
+            <select
+              className="role-select"
+              id="role-person-select"
+              aria-label={`Select ${currentRole} account`}
+              value={currentRole === 'owner' ? currentOwner : currentRole === 'client' ? currentGuestClient : currentRole === 'field' ? currentStaff : currentAgent}
+              onChange={(e) => {
+                if (currentRole === 'owner') setCurrentOwner(e.target.value);
+                if (currentRole === 'client') setCurrentGuestClient(e.target.value);
+                if (currentRole === 'agent') setCurrentAgent(e.target.value);
+                if (currentRole === 'field') setCurrentStaff?.(e.target.value);
+              }}
+              style={{ display: 'inline-block' }}
+            >
+              {currentRole === 'owner' && OWNERS.map((o) => <option key={o.id} value={o.id}>Viewing as {o.name}</option>)}
+              {currentRole === 'client' && GUESTS.map((g) => <option key={g.id} value={g.id}>Viewing as {g.name}</option>)}
+              {currentRole === 'agent' && AGENTS.map((a) => <option key={a.id} value={a.id}>Viewing as {a.name}</option>)}
+              {currentRole === 'field' && FIELD_STAFF.map((f) => <option key={f.id} value={f.id}>Viewing as {f.name}</option>)}
+            </select>
+          </>
+        )}
         <div className="sync-pill" id="context-pill">
-          {currentRole === 'agent' ? <><span className="sync-dot pulse" />All channels synced · 2m ago</> : currentRole === 'field' ? <><span className="sync-dot pulse" />Jobs synced with the office</> : <><span className="portal-dot" />{currentRole === 'owner' ? 'Read-only owner portal' : 'Guest view'}</>}
-        </div>
-        <div className="avatar" id="avatar">
-          {currentRole === 'agent'
-            ? 'SA'
-            : currentRole === 'owner'
-              ? ownerById(currentOwner)?.name.split(' ').map((w) => w[0]).join('')
+          {isOperatingAsSubagent
+            ? <><span className="portal-dot" />Operating as Sub-agent</>
+            : currentRole === 'agent'
+              ? <><span className="sync-dot pulse" />All channels synced · 2m ago</>
               : currentRole === 'field'
-                ? (fieldStaffById?.(currentStaff)?.name || 'FS').split(' ').map((w) => w[0]).join('')
-                : guestById(currentGuestClient)?.name.split(' ').map((w) => w[0]).join('')}
+                ? <><span className="sync-dot pulse" />Jobs synced with the office</>
+                : <><span className="portal-dot" />{currentRole === 'owner' ? 'Read-only owner portal' : 'Guest view'}</>}
         </div>
+        {isOperatingAsSubagent && returnToOwnerPortal && (
+          <button
+            className="btn btn-ghost"
+            type="button"
+            onClick={returnToOwnerPortal}
+            style={{ fontSize: 12, padding: '6px 10px', whiteSpace: 'nowrap' }}
+          >
+            Return to Owner portal
+          </button>
+        )}
+        {canOpenProfile ? (
+          <button
+            className="avatar avatar-button"
+            id="avatar"
+            type="button"
+            aria-label={`View ${profileName}'s profile`}
+            title="View profile"
+            onClick={onOpenProfile}
+          >
+            {profilePhotoURL
+              ? <img src={profilePhotoURL} alt="" />
+              : profileInitials}
+          </button>
+        ) : (
+          <div className="avatar" id="avatar">{profileInitials}</div>
+        )}
       </div>
     </div>
   );

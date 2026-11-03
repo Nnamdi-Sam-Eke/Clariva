@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Icon from '../components/Icon';
 
 export function ReservationsView({ context, canDecide = true }) {
@@ -176,18 +176,10 @@ export function GuestsView({ context }) {
 export function TasksView({ context }) {
   const {
     RESERVATIONS, guestById, listingById, toggleTask, assignTask, FIELD_STAFF = [],
-    dispatchFieldMessage, agentListings, listings, requestBrowserNotifyPermission, openWhatsAppLast,
   } = context;
   const [filter, setFilter] = useState('all');
-  const [sendOpen, setSendOpen] = useState(true);
-  const [staffId, setStaffId] = useState('F1');
-  const [listingId, setListingId] = useState('');
-  const [text, setText] = useState('');
-  const [lastSent, setLastSent] = useState('');
-  const [error, setError] = useState('');
 
   const staffName = (id) => FIELD_STAFF.find((f) => f.id === id)?.name || id;
-  const homes = (agentListings?.length ? agentListings : listings) || [];
 
   const rows = [];
   (RESERVATIONS || []).forEach((r) => {
@@ -210,81 +202,14 @@ export function TasksView({ context }) {
     return true;
   });
 
-  const handleSendClick = () => {
-    setError('');
-    const body = text.trim();
-    if (!body) {
-      setError('Type a message first.');
-      return;
-    }
-    if (typeof dispatchFieldMessage !== 'function') {
-      setError('Send is not connected. Re-copy App.jsx from the update zip.');
-      return;
-    }
-    const ok = dispatchFieldMessage({
-      toStaffId: staffId,
-      listingId: listingId || null,
-      text: body,
-    });
-    if (ok === false) {
-      setError('Could not send. Try again.');
-      return;
-    }
-    const who = staffId === 'all' ? 'everyone on-site' : staffName(staffId);
-    setLastSent(`Sent to ${who}: “${body}” — open On-site → Inbox to read it.`);
-    setText('');
-  };
-
   return (
     <div className="view active">
       <div className="page-head">
         <div>
           <h1 className="page-title">Tasks</h1>
-          <div className="page-sub">Jobs for bookings. Message the on-site team from here.</div>
+          <div className="page-sub">Manage the work items attached to guest reservations, including assignment and completion status.</div>
         </div>
-        <button type="button" className="btn btn-ghost" onClick={() => setSendOpen((v) => !v)}>
-          {sendOpen ? 'Hide message box' : 'Message on-site team'}
-        </button>
       </div>
-
-      {sendOpen && (
-        <div className="card" style={{ padding: 16, marginBottom: 16, border: '1px solid var(--teal)' }}>
-          <div style={{ fontWeight: 600, marginBottom: 8 }}>Message the on-site team</div>
-          <div className="readonly-note" style={{ marginBottom: 10 }}>
-            This goes to their Inbox. Switch role to <b>On-site</b> to see it.
-          </div>
-          <div style={{ display: 'grid', gap: 8 }}>
-            <select className="role-select" value={staffId} onChange={(e) => setStaffId(e.target.value)} style={{ width: '100%' }}>
-              <option value="F1">Bisi Okonkwo · Cleaner</option>
-              <option value="F2">Ibrahim Musa · Repairs</option>
-              <option value="F3">Chioma Eze · Cleaner</option>
-              <option value="all">Everyone on-site</option>
-            </select>
-            <select className="role-select" value={listingId} onChange={(e) => setListingId(e.target.value)} style={{ width: '100%' }}>
-              <option value="">No home selected</option>
-              {homes.map((l) => (
-                <option key={l.id} value={l.id}>{l.name}</option>
-              ))}
-            </select>
-            <textarea
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              maxLength={1000}
-              placeholder="e.g. Please turn over Villa Lagos before 3pm"
-              style={{ width: '100%', minHeight: 70, border: '1px solid var(--line)', borderRadius: 8, padding: 10, fontFamily: 'inherit', fontSize: 13, resize: 'vertical' }}
-            />
-            {error && <div style={{ color: 'var(--danger)', fontSize: 13 }}>{error}</div>}
-            {lastSent && (
-              <div style={{ background: 'var(--success-soft)', border: '1px solid var(--success)', borderRadius: 8, padding: 10, fontSize: 13, color: 'var(--ink)' }}>
-                {lastSent}
-              </div>
-            )}
-            <button type="button" className="btn btn-primary" onClick={handleSendClick}>
-              Send to on-site team
-            </button>
-          </div>
-        </div>
-      )}
 
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
         {[
@@ -357,14 +282,6 @@ export function TasksView({ context }) {
           </div>
         ))}
       </div>
-      <div style={{ marginTop: 16, display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-        <button type="button" className="btn btn-ghost" onClick={() => requestBrowserNotifyPermission?.()}>
-          Enable desktop alerts
-        </button>
-        <button type="button" className="btn btn-ghost" onClick={() => openWhatsAppLast?.()}>
-          Open last WhatsApp alert
-        </button>
-      </div>
     </div>
   );
 }
@@ -376,7 +293,7 @@ export function AgentNoticesView({ context }) {
     const received = [...receivedNoticesForAgent].sort((a, b) => b.date.localeCompare(a.date));
     return (
       <div className="view active">
-        <div className="page-head"><div><h1 className="page-title">Notices</h1><div className="page-sub">Notes from owners of homes you manage.</div></div></div>
+        <div className="page-head"><div><h1 className="page-title">Notices</h1><div className="page-sub">Important messages and requests from owners of homes you manage.</div></div></div>
         <div className="card">
           {received.length ? received.map((n) => (
             <div className="property-readonly" key={n.id} style={{ alignItems: 'flex-start' }}>
@@ -385,7 +302,6 @@ export function AgentNoticesView({ context }) {
                   {ownerById(n.ownerId)?.name}
                   {n.agentId === 'all' ? ' · to all agents' : ''}
                   {n.requestType && n.requestType !== 'general' ? ` · ${n.requestType.replace('_', ' ')}` : ''}
-                  {n.routedToField ? ' · also sent on-site' : ''}
                 </div>
                 <div style={{ fontSize: '13px', marginTop: '3px' }}>{n.text}</div>
               </div>
@@ -399,91 +315,57 @@ export function AgentNoticesView({ context }) {
 }
 
 export function AgentOwnerHubView({ context }) {
-  const { agentListings, agentOwners, go } = context;
+  const { agentListings, agentOwners } = context;
   return (
       <div className="view active">
-        <div className="page-head"><div><h1 className="page-title">Owner Hub</h1><div className="page-sub">Owners of homes you manage.</div></div></div>
+        <div className="page-head"><div><h1 className="page-title">Owner Hub</h1><div className="page-sub">See the owners of the properties you manage and which homes belong to each.</div></div></div>
         <div className="card">
+          {agentOwners.length === 0 && (
+            <div className="readonly-note" style={{ padding: 20, textAlign: 'center' }}>
+              No owners are currently linked to your listings.
+            </div>
+          )}
           {agentOwners.map((o) => {
             const managed = agentListings.filter((l) => l.ownerId === o.id).map((l) => l.name).join(', ');
             return (
               <div className="property-readonly" key={o.id}>
                 <div><div style={{ fontWeight: 600, fontSize: '13.5px' }}>{o.name}</div><div className="readonly-note">You manage {managed}</div></div>
-                <button className="btn btn-ghost" type="button" style={{ padding: '6px 12px', fontSize: '12px' }} onClick={() => go('agent-notices')}>View notices</button>
               </div>
             );
           })}
         </div>
-        <FieldDispatchCard context={context} />
       </div>
     );
 }
 
-function FieldDispatchCard({ context }) {
-  const { dispatchFieldMessage, agentListings, listings } = context;
-  const [staffId, setStaffId] = useState('F1');
-  const [listingId, setListingId] = useState(agentListings[0]?.id || '');
-  const [text, setText] = useState('');
-  const [justSent, setJustSent] = useState(false);
-  const onDispatch = (e) => {
-    e.preventDefault();
-    if (!text.trim() || typeof dispatchFieldMessage !== 'function') return;
-    const ok = dispatchFieldMessage({ toStaffId: staffId, listingId: listingId || null, text: text.trim() });
-    if (ok !== false) {
-      setText('');
-      setJustSent(true);
-      window.setTimeout(() => setJustSent(false), 1500);
-    }
-  };
-  return (
-    <div className="card" style={{ marginTop: 16, padding: 16 }}>
-      <div style={{ fontWeight: 600, marginBottom: 8 }}>Message on-site team</div>
-      <div className="readonly-note" style={{ marginBottom: 10 }}>They will see this in their Inbox right away.</div>
-      <form onSubmit={onDispatch} style={{ display: 'grid', gap: 8 }}>
-        <select className="role-select" value={staffId} onChange={(e) => setStaffId(e.target.value)} style={{ width: '100%' }}>
-          <option value="F1">Bisi Okonkwo · Lead Cleaner</option>
-          <option value="F2">Ibrahim Musa · Maintenance</option>
-          <option value="F3">Chioma Eze · Cleaner</option>
-          <option value="all">Everyone on-site</option>
-        </select>
-        <select className="role-select" value={listingId} onChange={(e) => setListingId(e.target.value)} style={{ width: '100%' }}>
-          <option value="">No property</option>
-          {(agentListings.length ? agentListings : listings || []).map((l) => (
-            <option key={l.id} value={l.id}>{l.name}</option>
-          ))}
-        </select>
-        <textarea value={text} onChange={(e) => setText(e.target.value)} maxLength={1000}
-          placeholder="e.g. Priority turnover at Villa Lagos before 3pm arrival"
-          style={{ width: '100%', minHeight: 70, border: '1px solid var(--line)', borderRadius: 8, padding: 10, fontFamily: 'inherit', fontSize: 13, resize: 'vertical' }} />
-        <button className="btn btn-primary" type="submit" disabled={!text.trim()}>
-          {justSent ? 'Sent!' : 'Send'}
-        </button>
-      </form>
-    </div>
-  );
-}
-
 export function InboxView({ context }) {
-  const { AGENTS, CAL_START, GUESTS, INBOX_THREADS, RESERVATIONS, activeThreadGuest, agentById, agentListings, agentOwners, currentAgent, currentGuestClient, currentOwner, currentRole, dayIndex, fmtDate, go, guestById, listingById, listings, notices, openGuest, openGuestThread, openListing, openListingEditor, openReservation, ownerAgents, ownerById, ownerLabel, ownerListings, ownerReservations, receivedNoticesForAgent, sendOwnerNotice, setActiveThreadGuest, conversations, sendMessage, openThread } = context;
+  const { AGENTS, CAL_START, GUESTS, INBOX_THREADS, RESERVATIONS, activeThreadGuest, agentById, agentListings, agentOwners, currentAgent, currentGuestClient, currentOwner, currentRole, dayIndex, fmtDate, go, guestById, listingById, listings, notices, openGuest, openGuestThread, openListing, openListingEditor, openReservation, ownerAgents, ownerById, ownerLabel, ownerListings, ownerReservations, receivedNoticesForAgent, sendOwnerNotice, setActiveThreadGuest, conversations, sendMessage, openThread, conversationSyncError, conversationSyncing, chatSyncMode } = context;
   const guestId = context.activeThreadGuest;
   const replyInput = useRef(null);
 
-    const selectedGuest = guestById(guestId) || guestById('G1');
-    const messages = conversations.find((conversation) => conversation.guest === guestId)?.messages || [];
-    const handleSubmit = (event) => {
+    const activeConversation = conversations.find((conversation) => conversation.guest === guestId);
+    const selectedGuest = guestById(guestId) || {
+      id: guestId,
+      name: activeConversation?.guestName || 'Guest',
+      vip: false,
+    };
+    const messages = activeConversation?.messages || [];
+    const handleSubmit = async (event) => {
       event.preventDefault();
       const form = event.currentTarget;
       const message = new FormData(form).get('message');
-      if (sendMessage(guestId, String(message || ''))) form.reset();
+      if (await sendMessage(guestId, String(message || ''))) form.reset();
     };
 
     return (
       <div className="view active">
         <div className="page-head"><div><h1 className="page-title">Inbox</h1><div className="page-sub">Guest messages and reply history.</div></div></div>
+        {conversationSyncError && <div className="card" role="alert" style={{ marginBottom: 12, color: 'var(--danger, #b42318)' }}>{conversationSyncError}</div>}
         <div className="inbox-layout">
           <div className="thread-list" id="thread-list">
+            {INBOX_THREADS.length === 0 && <div className="thread-preview">{conversationSyncing ? 'Loading conversations…' : 'No conversations yet.'}</div>}
             {INBOX_THREADS.map((t) => {
-              const g = guestById(t.guest);
+              const g = guestById(t.guest) || { name: t.guestName || 'Guest', vip: false };
               return (
                 <button key={t.guest} className={`thread-item ${t.guest === guestId ? 'active' : ''}`} type="button" aria-current={t.guest === guestId ? 'true' : undefined} onClick={() => openThread(t.guest)}>
                   <div className="thread-top"><span>{g.name}{g.vip ? ' · VIP' : ''}</span><span className="time">{t.time}</span></div>
@@ -495,11 +377,14 @@ export function InboxView({ context }) {
           </div>
           <div className="thread-view" id="thread-view">
             <div className="thread-header">
-              <button className="chip-link" type="button" style={{ fontSize: '14px' }} onClick={() => openGuest(selectedGuest.id)}><Icon name="link" />{selectedGuest.name}</button>
+              {guestById(selectedGuest.id)
+                ? <button className="chip-link" type="button" style={{ fontSize: '14px' }} onClick={() => openGuest(selectedGuest.id)}><Icon name="link" />{selectedGuest.name}</button>
+                : <span style={{ fontSize: '14px', fontWeight: 600 }}>{selectedGuest.name}</span>}
               {selectedGuest.vip && <span className="pill pill-vip">VIP</span>}
-              <span style={{ marginLeft: 'auto' }} className="sync-pill"><span className="sync-dot" />Synced 2m ago</span>
+              <span style={{ marginLeft: 'auto' }} className="sync-pill"><span className="sync-dot" />{chatSyncMode === 'live' ? 'Live sync' : 'Demo · this device'}</span>
             </div>
             <div className="thread-messages" aria-live="polite">
+              {messages.length === 0 && <div className="thread-preview">{conversationSyncing ? 'Loading messages…' : 'No messages in this conversation yet.'}</div>}
               {messages.map((message) => (
                 <div className={`msg ${message.sender === 'agent' ? 'host' : 'guest'}`} key={message.id}>{message.text}</div>
               ))}
@@ -532,20 +417,58 @@ export function AgentFieldRepliesView({ context }) {
     fieldMessagesAll = [],
     FIELD_STAFF = [],
     listingById,
-    go,
-    requestBrowserNotifyPermission,
-    openWhatsAppLast,
+    agentListings = [],
+    listings = [],
+    currentAgent,
+    dispatchFieldMessage,
+    markAgentRepliesRead,
   } = context;
+  const [staffId, setStaffId] = useState(FIELD_STAFF[0]?.id || 'all');
+  const [listingId, setListingId] = useState(agentListings[0]?.id || '');
+  const [message, setMessage] = useState('');
+  const [sendError, setSendError] = useState('');
+  const [sentMessage, setSentMessage] = useState('');
+  const [messageFormOpen, setMessageFormOpen] = useState(false);
+
+  useEffect(() => {
+    markAgentRepliesRead?.(currentAgent);
+  }, [currentAgent, markAgentRepliesRead]);
 
   const staffName = (id) => FIELD_STAFF.find((f) => f.id === id)?.name || id;
+  const homes = agentListings.length ? agentListings : listings;
 
   const withReplies = [...fieldMessagesAll]
-    .filter((m) => (m.replies || []).length > 0)
+    .filter((m) => m.fromRole === 'agent' && m.fromId === currentAgent && (m.replies || []).length > 0)
     .sort((a, b) => {
       const aAt = a.replies[a.replies.length - 1]?.at || a.at;
       const bAt = b.replies[b.replies.length - 1]?.at || b.at;
       return bAt.localeCompare(aAt);
     });
+
+  const sendMessage = (event) => {
+    event.preventDefault();
+    setSendError('');
+    setSentMessage('');
+    if (!message.trim()) {
+      setSendError('Write a message before sending.');
+      return;
+    }
+    if (typeof dispatchFieldMessage !== 'function') {
+      setSendError('On-site messaging is unavailable right now. Please try again later.');
+      return;
+    }
+    const sent = dispatchFieldMessage({
+      toStaffId: staffId,
+      listingId: listingId || null,
+      text: message.trim(),
+    });
+    if (sent === false) {
+      setSendError('The message could not be sent. Please try again.');
+      return;
+    }
+    setMessage('');
+    setSentMessage('Message sent. Staff replies will appear below.');
+  };
 
   return (
     <div className="view active">
@@ -553,19 +476,61 @@ export function AgentFieldRepliesView({ context }) {
         <div>
           <h1 className="page-title">On-site replies</h1>
           <div className="page-sub">
-            When cleaners or repairs reply to your messages, they show up here in one place.
+            Message on-site staff about managed homes and follow their replies here. Booking work stays in Tasks.
           </div>
         </div>
       </div>
-      <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
-        <button type="button" className="btn btn-ghost" onClick={() => requestBrowserNotifyPermission?.()}>Enable desktop alerts</button>
-        <button type="button" className="btn btn-ghost" onClick={() => openWhatsAppLast?.()}>Open last WhatsApp alert</button>
-        <button type="button" className="btn btn-ghost" onClick={() => go('tasks')}>Assign jobs</button>
+
+      <div className="card" style={{ padding: 16, marginBottom: 16 }}>
+        <button
+          className="btn btn-ghost"
+          type="button"
+          aria-expanded={messageFormOpen}
+          aria-controls="agent-onsite-message-form"
+          onClick={() => setMessageFormOpen((open) => !open)}
+        >
+          {messageFormOpen ? 'Hide message form' : 'Message on-site team'}
+        </button>
+        {messageFormOpen && (
+          <form id="agent-onsite-message-form" onSubmit={sendMessage} style={{ display: 'grid', gap: 8, marginTop: 12 }}>
+            <h2 style={{ margin: '0 0 2px', fontSize: 16 }}>Message on-site team</h2>
+            <label>
+              <span className="readonly-note">Send to</span>
+              <select className="role-select" value={staffId} onChange={(event) => setStaffId(event.target.value)} style={{ width: '100%', marginTop: 4 }}>
+                {(FIELD_STAFF || []).map((staff) => (
+                  <option key={staff.id} value={staff.id}>{staff.name} · {staff.role}</option>
+                ))}
+                <option value="all">Everyone on-site</option>
+              </select>
+            </label>
+            <label>
+              <span className="readonly-note">Property</span>
+              <select className="role-select" value={listingId} onChange={(event) => setListingId(event.target.value)} style={{ width: '100%', marginTop: 4 }}>
+                <option value="">No property selected</option>
+                {homes.map((home) => <option key={home.id} value={home.id}>{home.name}</option>)}
+              </select>
+            </label>
+            <textarea
+              aria-label="Message to on-site team"
+              value={message}
+              onChange={(event) => setMessage(event.target.value)}
+              maxLength={1000}
+              placeholder="Write a message about a managed property…"
+              style={{ width: '100%', minHeight: 70, border: '1px solid var(--line)', borderRadius: 8, padding: 10, fontFamily: 'inherit', fontSize: 13, resize: 'vertical' }}
+            />
+            {sendError && <div role="alert" style={{ color: 'var(--danger)', fontSize: 13 }}>{sendError}</div>}
+            {sentMessage && <div role="status" className="readonly-note">{sentMessage}</div>}
+            <button className="btn btn-primary" type="submit" disabled={!message.trim()}>
+              Send to on-site team
+            </button>
+          </form>
+        )}
       </div>
+
       <div className="card">
         {withReplies.length === 0 && (
           <div style={{ padding: 24, textAlign: 'center', color: 'var(--ink-faint)' }}>
-            No replies yet. Message someone under Tasks, then have them reply from On-site → Inbox.
+            No replies yet. Replies to messages you send will appear here.
           </div>
         )}
         {withReplies.map((m) => {
