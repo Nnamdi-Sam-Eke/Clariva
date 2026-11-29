@@ -1,15 +1,19 @@
 export function createInitialConversations(threads, reservations = [], listings = []) {
-  return threads.map((thread) => ({
-    guest: thread.guest,
-    guestId: thread.guest,
-    unread: thread.unread,
-    unreadAgent: thread.unread,
-    unreadGuest: 0,
-    agentId: (() => {
+  return threads.map((thread) => {
+    const agentId = (() => {
       const reservation = reservations.find((item) => item.guest === thread.guest);
       return listings.find((listing) => listing.id === reservation?.listing)?.agentId || '';
-    })(),
-    messages: [
+    })();
+    return {
+      id: `${encodeURIComponent(thread.guest)}__${encodeURIComponent(agentId)}`,
+      guest: thread.guest,
+      guestId: thread.guest,
+      agentId,
+      listingId: reservations.find((item) => item.guest === thread.guest)?.listing || '',
+      unread: thread.unread,
+      unreadAgent: thread.unread,
+      unreadGuest: 0,
+      messages: [
       {
         id: `${thread.guest}-seed-1`,
         sender: 'guest',
@@ -28,8 +32,9 @@ export function createInitialConversations(threads, reservations = [], listings 
         text: thread.last,
         createdAt: '',
       },
-    ],
-  }));
+      ],
+    };
+  });
 }
 
 export function isConversationArray(value) {

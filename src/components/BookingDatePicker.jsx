@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { nightsBetween, priceStay, resolveDay } from '../lib/dayRules';
 
 function toISODate(date) {
   const year = date.getFullYear();
@@ -20,7 +21,9 @@ function overlapsExistingStay(startDate, endDate, reservation) {
   return startDate < reservation.out && endDate > reservation.in;
 }
 
-export default function BookingDatePicker({ listingId, reservations, bookingError }) {
+export default function BookingDatePicker({
+  listingId, reservations, bookingError, listing = null, dayRules = [], showPrice = false, enforceMinStay = false,
+}) {
   const today = toISODate(new Date());
   const [visibleMonth, setVisibleMonth] = useState(() => {
     const now = new Date();
@@ -46,6 +49,9 @@ export default function BookingDatePicker({ listingId, reservations, bookingErro
     return date;
   });
   const selectingCheckOut = Boolean(checkIn && !checkOut);
+  const quote = showPrice && listing && checkIn && checkOut ? priceStay(listing, checkIn, checkOut, dayRules) : null;
+  const minNightsForCheckIn = enforceMinStay && listing && checkIn ? resolveDay(listing, checkIn, dayRules).minNights : 1;
+  const minNightsNote = minNightsForCheckIn > 1 ? `Minimum stay for this check-in: ${minNightsForCheckIn} nights.` : '';
   const titleId = `booking-date-title-${listingId}`;
 
   const isUnavailable = (date) => {
@@ -53,6 +59,7 @@ export default function BookingDatePicker({ listingId, reservations, bookingErro
     if (isoDate < today) return true;
     if (!selectingCheckOut) return occupied.some((reservation) => isoDate >= reservation.in && isoDate < reservation.out);
     if (isoDate <= checkIn) return true;
+    if (enforceMinStay && listing && nightsBetween(checkIn, isoDate) < resolveDay(listing, checkIn, dayRules).minNights) return true;
     return occupied.some((reservation) => overlapsExistingStay(checkIn, isoDate, reservation));
   };
   const tabStopDate = days.find((date) => (
@@ -181,8 +188,24 @@ export default function BookingDatePicker({ listingId, reservations, bookingErro
         <span><i className="booking-legend-dot reserved" />Reserved</span>
       </div>
       <p className="booking-date-help" aria-live="polite">
-        {selectingCheckOut ? 'Choose an available check-out date. Reserved nights cannot be included.' : 'Choose an available check-in date.'}
+        {selectingCheckOut
+          ? `Choose an available check-out date. Reserved nights cannot be included.${minNightsNote ? ` ${minNightsNote}` : ''}`
+          : 'Choose an available check-in date.'}
       </p>
+      {quote && (
+        <div className="price-breakdown" aria-label="Price breakdown">
+          <div className="price-breakdown-title">Price details</div>
+          {quote.groups.map((group, index) => (
+            <div className="price-breakdown-row" key={`${group.rate}-${index}`}>
+              <span>${group.rate} × {group.count} night{group.count === 1 ? '' : 's'}</span>
+              <span>${group.rate * group.count}</span>
+            </div>
+          ))}
+          {quote.cleaningFee > 0 && <div className="price-breakdown-row"><span>Cleaning fee</span><span>${quote.cleaningFee}</span></div>}
+          <div className="price-breakdown-row total"><span>Estimated total</span><span>${quote.total}</span></div>
+          <div className="readonly-note">Estimate only — Clariva does not take payment. Pay the host as agreed.</div>
+        </div>
+      )}
       {checkIn && <input type="hidden" name="check-in" value={checkIn} />}
       {checkOut && <input type="hidden" name="check-out" value={checkOut} />}
       {bookingError && <div className="booking-error" id="booking-error" role="alert">{bookingError}</div>}

@@ -1,0 +1,153 @@
+import { useState } from 'react';
+import { CANCELLATION_POLICIES } from '../lib/policies';
+import { buildAgentExport } from '../lib/agentSettings';
+
+function downloadJson(filename, data) {
+  if (typeof URL === 'undefined' || !URL.createObjectURL) return false;
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+  return true;
+}
+
+function Notice({ state }) {
+  if (!state.text) return null;
+  return <div className={state.type === 'error' ? 'booking-error' : 'readonly-note day-controls-ok'} role={state.type === 'error' ? 'alert' : 'status'}>{state.text}</div>;
+}
+
+/** Agent Settings: public profile, defaults for new listings, notifications and a data download. */
+export default function AgentSettingsView({ context }) {
+  const {
+    currentAgent, agentProfile = {}, agentSettings = {}, saveAgentProfessionalProfile, saveAgentListingDefaults,
+    openProfile, go, listings, reservations, dayRules, agentReviews, setStatusMessage,
+  } = context;
+  const defaults = agentSettings[currentAgent]?.listingDefaults || {};
+
+  const [profile, setProfile] = useState({
+    name: agentProfile.name || '',
+    headline: agentProfile.headline || '',
+    serviceAreas: agentProfile.serviceAreas || '',
+    languages: agentProfile.languages || '',
+    yearsExperience: Number.isInteger(agentProfile.yearsExperience) ? String(agentProfile.yearsExperience) : '',
+    bio: agentProfile.bio || '',
+  });
+  const [profileMsg, setProfileMsg] = useState({ type: '', text: '' });
+  const [form, setForm] = useState({
+    rate: String(defaults.rate ?? 100),
+    cleaningFee: String(defaults.cleaningFee ?? 0),
+    minNights: String(defaults.minNights ?? 1),
+    cancellationPolicy: defaults.cancellationPolicy || 'flexible',
+    instantBook: Boolean(defaults.instantBook),
+  });
+  const [defaultsMsg, setDefaultsMsg] = useState({ type: '', text: '' });
+
+  const setField = (setter) => (key) => (event) => setter((current) => ({ ...current, [key]: event.target.value }));
+  const onProfile = setField(setProfile);
+  const onForm = setField(setForm);
+
+  const saveProfile = async (event) => {
+    event.preventDefault();
+    const error = await saveAgentProfessionalProfile(profile);
+    setProfileMsg(error ? { type: 'error', text: error } : { type: 'ok', text: 'Profile saved.' });
+  };
+  const saveDefaults = (event) => {
+    event.preventDefault();
+    const error = saveAgentListingDefaults(form);
+    setDefaultsMsg(error ? { type: 'error', text: error } : { type: 'ok', text: 'Saved. New listings you create will start with these.' });
+  };
+  const exportData = () => {
+    const data = buildAgentExport({
+      agent: { id: currentAgent, name: profile.name || agentProfile.name || currentAgent },
+      listings, reservations, dayRules, reviews: agentReviews,
+    });
+    const stamp = new Date().toISOString().slice(0, 10);
+    const ok = downloadJson(`clariva-export-${stamp}.json`, data);
+    setStatusMessage(ok ? 'Your data was downloaded.' : 'Downloads are not available in this browser.');
+  };
+
+  return (
+    <div className="view active">
+      <div className="page-head">
+        <div>
+          <h1 className="page-title">Settings</h1>
+          <div className="page-sub">How you appear to owners and guests, and how new listings start out.</div>
+        </div>
+      </div>
+
+      <div className="settings-grid">
+        <form className="card settings-card" onSubmit={saveProfile} aria-label="Public profile" noValidate>
+          <h2>Public profile</h2>
+          <div className="settings-form">
+            <label className="day-controls-field">Display name
+              <input className="drawer-input" value={profile.name} maxLength={100} onChange={onProfile('name')} required />
+            </label>
+            <label className="day-controls-field">Years of experience
+              <input className="drawer-input" type="number" min="0" max="60" value={profile.yearsExperience} onChange={onProfile('yearsExperience')} />
+            </label>
+            <label className="day-controls-field wide">Headline
+              <input className="drawer-input" value={profile.headline} maxLength={100} onChange={onProfile('headline')} placeholder="e.g. Short-let specialist in Lekki and Victoria Island" />
+            </label>
+            <label className="day-controls-field">Areas you cover
+              <input className="drawer-input" value={profile.serviceAreas} maxLength={200} onChange={onProfile('serviceAreas')} />
+            </label>
+            <label className="day-controls-field">Languages
+              <input className="drawer-input" value={profile.languages} maxLength={100} onChange={onProfile('languages')} />
+            </label>
+            <label className="day-controls-field wide">About you
+              <textarea className="drawer-input" rows={4} value={profile.bio} maxLength={1000} onChange={onProfile('bio')} />
+            </label>
+          </div>
+          <div className="day-controls-buttons">
+            <button className="btn btn-primary" type="submit">Save profile</button>
+            <button className="btn btn-ghost" type="button" onClick={() => openProfile('agent', currentAgent, agentProfile)}>View my public profile</button>
+          </div>
+          <Notice state={profileMsg} />
+        </form>
+
+        <form className="card settings-card" onSubmit={saveDefaults} aria-label="New listing defaults" noValidate>
+          <h2>Defaults for new listings</h2>
+          <p className="readonly-note">Every property you add starts with these. You can still change each one in its listing.</p>
+          <div className="settings-form">
+            <label className="day-controls-field">Nightly price ($)
+              <input className="drawer-input" type="number" min="1" value={form.rate} onChange={onForm('rate')} />
+            </label>
+            <label className="day-controls-field">Cleaning fee ($)
+              <input className="drawer-input" type="number" min="0" value={form.cleaningFee} onChange={onForm('cleaningFee')} />
+            </label>
+            <label className="day-controls-field">Minimum stay (nights)
+              <input className="drawer-input" type="number" min="1" max="90" value={form.minNights} onChange={onForm('minNights')} />
+            </label>
+            <label className="day-controls-field">Cancellation policy
+              <select className="drawer-input" value={form.cancellationPolicy} onChange={onForm('cancellationPolicy')}>
+                {Object.entries(CANCELLATION_POLICIES).map(([key, item]) => <option key={key} value={key}>{item.label}</option>)}
+              </select>
+            </label>
+            <label className="day-controls-check wide">
+              <input type="checkbox" checked={form.instantBook} onChange={(event) => setForm((current) => ({ ...current, instantBook: event.target.checked }))} />
+              Instant book — guests are confirmed without waiting for you
+            </label>
+          </div>
+          <div className="day-controls-buttons"><button className="btn btn-primary" type="submit">Save defaults</button></div>
+          <Notice state={defaultsMsg} />
+        </form>
+
+        <section className="card settings-card" aria-label="Notifications">
+          <h2>Notifications</h2>
+          <p className="readonly-note">Choose which alerts you want to see.</p>
+          <div><button className="btn btn-ghost" type="button" onClick={() => go('notif-settings')}>Open notification settings</button></div>
+        </section>
+
+        <section className="card settings-card" aria-label="Your data">
+          <h2>Your data</h2>
+          <p className="readonly-note">Download the properties you manage, their reservations, date rules and owner reviews as a JSON file. Guest-guide details such as wifi passwords are left out.</p>
+          <div><button className="btn btn-ghost" type="button" onClick={exportData}>Download my data</button></div>
+        </section>
+      </div>
+    </div>
+  );
+}

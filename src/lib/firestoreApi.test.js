@@ -7,18 +7,25 @@ const mocks = vi.hoisted(() => ({
   where: vi.fn((...parts) => ({ parts })),
   getDocs: vi.fn(),
   onSnapshot: vi.fn(),
+  setDoc: vi.fn(),
+  updateDoc: vi.fn(),
+  deleteDoc: vi.fn(),
   runTransaction: vi.fn(),
   serverTimestamp: vi.fn(() => 'server-timestamp'),
 }));
 
 vi.mock('firebase/firestore', () => mocks);
-vi.mock('./firebase', () => ({ db: {} }));
+vi.mock('./firebase', () => ({ db: {}, functions: {} }));
 
 import {
   findUserByProfileId,
+  saveGuestBookmarks,
   markConversationRead,
+  sendOwnerOnsiteMessage,
   sendConversationMessage,
   watchConversations,
+  watchOwnerOnsiteThreads,
+  watchOwnerTasks,
 } from './firestoreApi';
 
 describe('Firestore conversations', () => {
@@ -40,6 +47,15 @@ describe('Firestore conversations', () => {
       role: 'agent',
       agentProfileId: 'A1',
     });
+  });
+
+  it('stores deduplicated bookmarks on the signed-in guest profile', async () => {
+    await saveGuestBookmarks('guest-uid', ['listing-1', 'listing-1', 'listing-2']);
+
+    expect(mocks.updateDoc).toHaveBeenCalledWith(
+      { parts: [{}, 'users', 'guest-uid'] },
+      { savedListingIds: ['listing-1', 'listing-2'], updatedAt: 'server-timestamp' },
+    );
   });
 
   it('creates a participant-linked conversation with the first message', async () => {
@@ -123,6 +139,7 @@ describe('Firestore conversations', () => {
       listeners.push(listener);
       return unsubscribe;
     });
+
     const onChange = vi.fn();
     const stop = watchConversations({
       role: 'agent',
@@ -163,6 +180,158 @@ describe('Firestore conversations', () => {
 
     stop();
     expect(unsubscribe).toHaveBeenCalledTimes(2);
+  });
+
+  it('subscribes to tasks scoped to both owner account and owner profile', () => {
+    let onSnapshotCallback;
+    mocks.onSnapshot.mockImplementation((_query, callback) => {
+      onSnapshotCallback = callback;
+      return vi.fn();
+    });
+    const onChange = vi.fn();
+
+    watchOwnerTasks({
+      role: 'owner',
+      uid: 'owner-uid',
+      profileId: 'owner-profile',
+      onChange,
+      onError: vi.fn(),
+    });
+
+    expect(mocks.where).toHaveBeenCalledWith('ownerUid', '==', 'owner-uid');
+    expect(mocks.where).toHaveBeenCalledWith('ownerId', '==', 'owner-profile');
+    onSnapshotCallback({
+      docs: [{
+        id: 'task-1',
+        data: () => ({ title: 'Inspect pump', done: false, createdAt: '2026-11-07T08:00:00.000Z' }),
+      }],
+    });
+    expect(onChange).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'task-1', title: 'Inspect pump', status: 'open', done: false }),
+    ]);
+  });
+
+  it('subscribes to property chat threads scoped to the signed-in role', () => {
+    let onSnapshotCallback;
+    mocks.onSnapshot.mockImplementation((_query, callback) => {
+      onSnapshotCallback = callback;
+      return vi.fn();
+    });
+    const onChange = vi.fn();
+
+    watchOwnerOnsiteThreads({
+      role: 'field',
+      uid: 'field-uid',
+      profileId: 'field-profile',
+      onChange,
+      onError: vi.fn(),
+    });
+
+    expect(mocks.where).toHaveBeenCalledWith('fieldUid', '==', 'field-uid');
+    expect(mocks.where).toHaveBeenCalledWith('fieldId', '==', 'field-profile');
+    onSnapshotCallback({
+      docs: [{
+        id: 'listing__owner-uid__field-uid',
+        data: () => ({
+          ownerUid: 'owner-uid',
+          ownerId: 'owner-profile',
+          fieldUid: 'field-uid',
+          fieldId: 'field-profile',
+          listingId: 'listing',
+          updatedAt: { toDate: () => new Date('2026-01-01T00:00:00.000Z') },
+          messages: [{ id: 'm1', senderRole: 'owner', text: 'Please check the pump.', createdAt: '2026-01-01' }],
+        }),
+      }],
+    });
+    expect(onChange).toHaveBeenCalledWith([
+      expect.objectContaining({
+        id: 'listing__owner-uid__field-uid',
+        listingId: 'listing',
+        messages: [expect.objectContaining({ senderRole: 'owner', text: 'Please check the pump.' })],
+      }),
+    ]);
+  });
+
+  it('creates owner-started property conversations and appends field replies', async () => {
+    const transaction = {
+      get: vi.fn().mockResolvedValue({ exists: () => false }),
+      set: vi.fn(),
+      update: vi.fn(),
+    };
+    mocks.runTransaction.mockImplementation((_db, callback) => callback(transaction));
+
+    await sendOwnerOnsiteMessage({
+      threadId: 'listing__owner-uid__field-uid',
+      senderRole: 'owner',
+      senderUid: 'owner-uid',
+      senderId: 'owner-profile',
+      senderName: 'Owner',
+      ownerUid: 'owner-uid',
+      ownerId: 'owner-profile',
+      ownerName: 'Owner',
+      fieldUid: 'field-uid',
+      fieldId: 'field-profile',
+      fieldName: 'Field staff',
+      listingId: 'listing',
+      listingName: 'Owned home',
+      text: 'Please check the pump.',
+    });
+    expect(transaction.set).toHaveBeenCalledWith(
+      { parts: [{}, 'ownerOnsiteThreads', 'listing__owner-uid__field-uid'] },
+      expect.objectContaining({
+        ownerUid: 'owner-uid',
+        fieldUid: 'field-uid',
+        listingId: 'listing',
+        unreadOwner: 0,
+        unreadField: 1,
+        messages: [expect.objectContaining({
+          senderRole: 'owner',
+          senderUid: 'owner-uid',
+          text: 'Please check the pump.',
+        })],
+      }),
+    );
+
+    transaction.get.mockResolvedValue({
+      exists: () => true,
+      data: () => ({
+        ownerUid: 'owner-uid',
+        ownerId: 'owner-profile',
+        fieldUid: 'field-uid',
+        fieldId: 'field-profile',
+        listingId: 'listing',
+        messages: [{ id: 'm1', senderRole: 'owner', text: 'Please check the pump.' }],
+        unreadOwner: 0,
+        unreadField: 1,
+      }),
+    });
+    await sendOwnerOnsiteMessage({
+      threadId: 'listing__owner-uid__field-uid',
+      senderRole: 'field',
+      senderUid: 'field-uid',
+      senderId: 'field-profile',
+      senderName: 'Field staff',
+      ownerUid: 'owner-uid',
+      ownerId: 'owner-profile',
+      ownerName: 'Owner',
+      fieldUid: 'field-uid',
+      fieldId: 'field-profile',
+      fieldName: 'Field staff',
+      listingId: 'listing',
+      listingName: 'Owned home',
+      text: 'I will inspect it now.',
+    });
+    expect(transaction.update).toHaveBeenCalledWith(
+      { parts: [{}, 'ownerOnsiteThreads', 'listing__owner-uid__field-uid'] },
+      expect.objectContaining({
+        unreadOwner: 1,
+        unreadField: 0,
+        messages: [
+          { id: 'm1', senderRole: 'owner', text: 'Please check the pump.' },
+          expect.objectContaining({ senderRole: 'field', text: 'I will inspect it now.' }),
+        ],
+      }),
+    );
   });
 
   it('marks the correct participant unread count as read', async () => {

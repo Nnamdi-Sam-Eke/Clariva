@@ -1,7 +1,45 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Icon from '../components/Icon';
+import PropertyPhoto from '../components/PropertyPhoto';
+import { OwnerNoticesView } from './NoticeViews';
+import { OwnerAgentDirectoryView, OwnerHoldRequestsView } from './ConnectionViews';
 import ProfileAvatar from '../components/ProfileAvatar';
+import CatalogueShareButton from '../components/CatalogueShareButton';
 import { ReservationsView } from './AgentViews';
+
+function OwnerDashboardTasks({ tasks, go }) {
+  const openTasks = tasks.filter((task) => !task.done);
+  const visibleTasks = [...openTasks].sort((first, second) => (
+    (first.dueDate || '9999-12-31').localeCompare(second.dueDate || '9999-12-31')
+  )).slice(0, 3);
+
+  return (
+    <details className="owner-dashboard-task-details">
+      <summary className="dashboard-row">
+        <span className="dashboard-row-icon">{openTasks.length}</span>
+        <span className="dashboard-row-copy">
+          <b>{openTasks.length} open task{openTasks.length === 1 ? '' : 's'}</b>
+          <small>Expand to see task details.</small>
+        </span>
+        <span className="attn-arrow" aria-hidden="true">⌄</span>
+      </summary>
+      <div className="owner-dashboard-task-list">
+        {visibleTasks.length === 0
+          ? <div className="readonly-note">No open tasks.</div>
+          : visibleTasks.map((task) => (
+            <div className="owner-dashboard-task" key={task.id}>
+              <b>{task.title}</b>
+              <small>{task.listingName || 'No property'} · {task.status || 'open'}{task.dueDate ? ` · due ${task.dueDate}` : ''}</small>
+            </div>
+          ))}
+        {openTasks.length > visibleTasks.length && (
+          <div className="readonly-note">And {openTasks.length - visibleTasks.length} more</div>
+        )}
+        <button className="chip-link" type="button" onClick={() => go('owner-tasks')}>Open task list →</button>
+      </div>
+    </details>
+  );
+}
 
 export function OwnerDashboardView({ context }) {
   const {
@@ -115,11 +153,7 @@ export function OwnerDashboardView({ context }) {
               <span className="dashboard-row-copy"><b>{pendingOwnerRequests.length ? `${pendingOwnerRequests.length} guest request${pendingOwnerRequests.length === 1 ? '' : 's'} pending` : 'No pending guest requests'}</b><small>Your agent manages booking decisions.</small></span>
               <span className="attn-arrow">→</span>
             </button>
-            <button className="dashboard-row" type="button" onClick={() => go('owner-tasks')}>
-              <span className="dashboard-row-icon">{openTasks}</span>
-              <span className="dashboard-row-copy"><b>{openTasks} open task{openTasks === 1 ? '' : 's'}</b><small>Check property work and due dates.</small></span>
-              <span className="attn-arrow">→</span>
-            </button>
+            <OwnerDashboardTasks tasks={ownerTasks.filter((task) => task.ownerId === currentOwner)} go={go} />
             <button className="dashboard-row" type="button" onClick={() => go('owner-onsite-chat')}>
               <span className="dashboard-row-icon">↗</span>
               <span className="dashboard-row-copy"><b>Talk to your on-site team</b><small>Messages stay linked to a property.</small></span>
@@ -227,20 +261,23 @@ export function OwnerDashboardView({ context }) {
 
 export function OwnerListingsView({ context }) {
   const { AGENTS, CAL_START, GUESTS, INBOX_THREADS, RESERVATIONS, activeThreadGuest, agentById, agentListings, agentOwners, currentAgent, currentGuestClient, currentOwner, currentRole, dayIndex, fmtDate, go, guestById, listingById, listings, notices, openGuest, openGuestThread, openListing, openListingEditor, openReservation, ownerAgents, ownerById, ownerLabel, ownerListings, ownerReservations, receivedNoticesForAgent, sendOwnerNotice, setActiveThreadGuest } = context;
-  
+  const { shareCatalogue, canShareCatalogue } = context;
 
     return <div className="view active">
       <div className="page-head">
         <div><h1 className="page-title">Listings</h1><div className="page-sub">Post your buildings and apartments, and set the nightly price. Your agents see this catalogue as read-only.</div></div>
-        <button className="btn btn-primary" type="button" onClick={() => openListingEditor()}>+ Add listing</button>
+        <div className="owner-listing-actions">
+          <CatalogueShareButton createLink={shareCatalogue} disabled={!canShareCatalogue} listings={ownerListings} />
+          <button className="btn btn-primary" type="button" onClick={() => openListingEditor()}>+ Add listing</button>
+        </div>
       </div>
       <div className="listing-grid">
         {ownerListings.map((l) => (
           <div className="card listing-card" key={l.id}>
-            <button className="listing-photo" type="button" aria-label={`View listing ${l.name}`} onClick={() => openListing(l.id)} style={{ cursor: 'pointer' }}><Icon name="home2" /></button>
+            <button className="listing-photo photo-card" type="button" aria-label={`View listing ${l.name}`} onClick={() => openListing(l.id)} style={{ cursor: 'pointer' }}><PropertyPhoto listing={l} /></button>
             <div className="listing-body">
               <button className="chip-link" type="button" onClick={() => openListing(l.id)} style={{ fontSize: '14.5px', fontWeight: 600, marginBottom: '2px' }}>{l.name}</button>
-              <div className="listing-meta">{l.type} · managed by {agentById(l.agentId)?.name || '—'}</div>
+              <div className="listing-meta">{l.type} · {l.agentId ? <>managed by {agentById(l.agentId)?.name || 'your agent'}</> : <><span className="needs-agent-tag">Needs an agent</span> · <button className="chip-link" type="button" onClick={() => go('owner-agent-directory')}>Find an agent</button></>}</div>
               <div className="listing-stats">
                 <span className="price-tag">${l.rate}/night</span>
                 <button className="chip-link" type="button" onClick={() => openListingEditor(l.id)}><Icon name="link" />Edit listing</button>
@@ -304,163 +341,24 @@ export function OwnerReportsView({ context }) {
   
 }
 
-export function OwnerNoticesView({ context }) {
-  const {
-    agentById, currentOwner, fmtDate, notices, ownerAgents, ownerListings,
-    sendOwnerNotice, noticeTarget, setNoticeTarget, listingById,
-  } = context;
-  const [requestType, setRequestType] = useState('general');
-  const [listingId, setListingId] = useState(ownerListings[0]?.id || '');
-  const [text, setText] = useState('');
-  const [justSent, setJustSent] = useState(false);
-
-  const sent = [...notices].filter((n) => n.ownerId === currentOwner).sort((a, b) => b.date.localeCompare(a.date));
-
-  const [sendError, setSendError] = useState('');
-  const handleSend = (e) => {
-    if (e && e.preventDefault) e.preventDefault();
-    setSendError('');
-    if (!text.trim()) {
-      setSendError('Type a note first.');
-      return;
-    }
-    if (typeof sendOwnerNotice !== 'function') {
-      setSendError('Send is not connected. Re-copy App.jsx from the update zip.');
-      return;
-    }
-    const ok = sendOwnerNotice({
-      target: noticeTarget,
-      text,
-      requestType,
-      listingId: listingId || null,
-    });
-    if (ok === false) {
-      setSendError('Could not send. Try again.');
-      return;
-    }
-    setText('');
-    setJustSent(true);
-    window.setTimeout(() => setJustSent(false), 4000);
-  };
-
-  const typeLabel = {
-    general: 'General note',
-    maintenance: 'Repair needed',
-    pricing: 'Pricing change',
-    block_dates: 'Block dates',
-    guest_issue: 'Guest problem',
-  };
-
-  return (
-    <div className="view active">
-      <div className="page-head">
-        <div>
-          <h1 className="page-title">Notices</h1>
-          <div className="page-sub">
-            Send an important message to the agent managing your property. Notices go to agents only.
-          </div>
-        </div>
-      </div>
-      <form className="card" style={{ padding: '16px 18px', marginBottom: '16px' }} onSubmit={handleSend}>
-        <div className="drawer-label" style={{ marginBottom: '8px' }}>New notice</div>
-        <label className="sr-only" htmlFor="notice-type">Notice topic</label>
-        <select
-          className="role-select"
-          id="notice-type"
-          name="notice-type"
-          value={requestType}
-          onChange={(e) => setRequestType(e.target.value)}
-          style={{ width: '100%', marginBottom: '8px' }}
-        >
-          <option value="general">General note</option>
-          <option value="maintenance">Repair needed</option>
-          <option value="pricing">Pricing change</option>
-          <option value="block_dates">Block dates</option>
-          <option value="guest_issue">Guest problem</option>
-        </select>
-        <label className="sr-only" htmlFor="notice-listing">Property</label>
-        <select
-          className="role-select"
-          id="notice-listing"
-          name="notice-listing"
-          value={listingId}
-          onChange={(e) => setListingId(e.target.value)}
-          style={{ width: '100%', marginBottom: '8px' }}
-        >
-          <option value="">All / unspecified property</option>
-          {ownerListings.map((l) => (
-            <option key={l.id} value={l.id}>{l.name}</option>
-          ))}
-        </select>
-        <label className="sr-only" htmlFor="notice-target">Send notice to</label>
-        <select
-          className="role-select"
-          id="notice-target"
-          name="notice-target"
-          value={noticeTarget}
-          onChange={(event) => setNoticeTarget(event.target.value)}
-          style={{ width: '100%', marginBottom: '8px' }}
-        >
-          <option value="all">All agents</option>
-          {ownerAgents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-        </select>
-        <label className="sr-only" htmlFor="notice-text">Notice message</label>
-        <p className="readonly-note" style={{ margin: '0 0 8px' }}>
-          A notice sends a message to agents only. It does not change a booking or calendar, or create a task.
-          Contact on-site staff separately in On-site chat.
-        </p>
-        <textarea
-          id="notice-text"
-          name="notice-text"
-          maxLength={2000}
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          placeholder={requestType === 'maintenance' ? 'What needs fixing? (e.g. AC not cooling)' : 'Write your note…'}
-          style={{ width: '100%', minHeight: '70px', border: '1px solid var(--line)', borderRadius: '8px', padding: '10px 12px', fontFamily: 'inherit', fontSize: '13.5px', resize: 'vertical' }}
-        />
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 }}>
-          <span className="readonly-note">Only your selected agent or agents will see this.</span>
-          {sendError && <div style={{ color: 'var(--danger)', fontSize: 13 }}>{sendError}</div>}
-          {justSent && (
-            <div style={{ background: 'var(--success-soft)', border: '1px solid var(--success)', borderRadius: 8, padding: 10, fontSize: 13, marginBottom: 8 }}>
-              Notice sent to {noticeTarget === 'all' ? 'all your agents' : 'your selected agent'}.
-            </div>
-          )}
-          <button className="btn btn-primary" type="submit" disabled={!text.trim()}>
-            {justSent ? 'Sent!' : 'Send'}
-          </button>
-        </div>
-      </form>
-      <div className="card">
-        {sent.length ? sent.map((n) => (
-          <div className="property-readonly" key={n.id} style={{ alignItems: 'flex-start' }}>
-            <div>
-              <div style={{ fontWeight: 600, fontSize: '13px' }}>
-                {n.requestType ? (typeLabel[n.requestType] || n.requestType) : 'Notice'}
-                {n.agentId === 'all' ? ' · all agents' : agentById(n.agentId) ? ` · ${agentById(n.agentId).name}` : ''}
-              </div>
-              {n.listingId && (
-                <div className="readonly-note">{listingById?.(n.listingId)?.name || n.listingId}</div>
-              )}
-              <div style={{ fontSize: '13px', marginTop: '3px' }}>{n.text}</div>
-            </div>
-            <div className="readonly-note">{fmtDate(n.date)}</div>
-          </div>
-        )) : (
-          <div style={{ padding: '20px', textAlign: 'center', color: 'var(--ink-faint)' }}>No notices sent yet.</div>
-        )}
-      </div>
-    </div>
-  );
-}
-
 export function OwnerAgentHubView({ context }) {
-  const { go, ownerAgents, ownerListings, openProfile, setNoticeTarget } = context;
-  
+  const { go, ownerAgents, ownerListings, openProfile, setNoticeTarget, agentLinks = [], currentOwner, agentById } = context;
+  const pendingLinks = agentLinks.filter((link) => link.ownerId === currentOwner && link.status === 'pending');
 
     return (
       <div className="view active">
-        <div className="page-head"><div><h1 className="page-title">Agent Hub</h1><div className="page-sub">See which agents are managing your properties and the homes in their care.</div></div></div>
+        <div className="page-head"><div><h1 className="page-title">Agent Hub</h1><div className="page-sub">See which agents are managing your properties and the homes in their care.</div></div><button className="btn btn-primary" type="button" onClick={() => go('owner-agent-directory')}>Find an agent</button></div>
+        {pendingLinks.length > 0 && (
+          <div className="card" style={{ marginBottom: 14, borderLeft: '3px solid var(--warning)' }}>
+            <div className="drawer-label" style={{ padding: '12px 18px 2px' }}>Waiting for a reply</div>
+            {pendingLinks.map((link) => (
+              <div className="property-readonly" key={link.id}>
+                <div><b style={{ fontSize: 13.5 }}>{agentById(link.agentId)?.name || 'Agent'}</b><div className="readonly-note">{link.listingIds.map((id) => ownerListings.find((listing) => listing.id === id)?.name || id).join(', ')}</div></div>
+                <button className="chip-link" type="button" onClick={() => go('owner-agent-directory')}>View request</button>
+              </div>
+            ))}
+          </div>
+        )}
         <div className="card">
           {ownerAgents.length === 0 && (
             <div className="readonly-note" style={{ padding: 20, textAlign: 'center' }}>
@@ -564,96 +462,163 @@ export function OwnerJobUpdatesView({ context }) {
   );
 }
 
-export function OwnerTasksView({ context }) {
+function OwnerTasksPanel({ context }) {
   const {
-    ownerTasks = [], addOwnerTask, completeOwnerTask,
-    ownerListings = [], FIELD_STAFF = [], currentOwner,
+    ownerTasks = [], addOwnerTask, updateOwnerTask, completeOwnerTask, removeOwnerTask,
+    ownerListings = [], taskAssignees = [], currentOwner, taskSyncMode = 'local', taskSyncError,
   } = context;
   const [title, setTitle] = useState('');
   const [listingId, setListingId] = useState('');
   const [assignee, setAssignee] = useState('');
   const [due, setDue] = useState('');
+  const [editingId, setEditingId] = useState('');
 
-  const mine = ownerTasks.filter((t) => t.ownerId === currentOwner);
+  const mine = ownerTasks
+    .filter((task) => task.ownerId === currentOwner)
+    .sort((first, second) => (first.done === second.done ? (second.createdAt || '').localeCompare(first.createdAt || '') : Number(first.done) - Number(second.done)));
+
+  const resetForm = () => {
+    setTitle('');
+    setListingId('');
+    setAssignee('');
+    setDue('');
+    setEditingId('');
+  };
+
+  const submitTask = async (event) => {
+    event.preventDefault();
+    const taskTitle = title.trim();
+    if (!taskTitle) return;
+    const listing = ownerListings.find((item) => item.id === listingId);
+    const changes = {
+      title: taskTitle,
+      listingId: listingId || null,
+      listingName: listing?.name || null,
+      assigneeId: assignee || null,
+      dueDate: due || null,
+      status: editingId ? (mine.find((task) => task.id === editingId)?.status || 'open') : 'open',
+      done: editingId ? Boolean(mine.find((task) => task.id === editingId)?.done) : false,
+    };
+    const result = editingId
+      ? await updateOwnerTask?.(editingId, changes)
+      : await addOwnerTask?.(changes);
+    if (result) resetForm();
+  };
+
+  const startEditing = (task) => {
+    setEditingId(task.id);
+    setTitle(task.title);
+    setListingId(task.listingId || '');
+    setAssignee(task.assigneeId || '');
+    setDue(task.dueDate || '');
+  };
 
   return (
-    <div className="view active">
+    <section className="view active">
       <div className="page-head">
         <div>
           <h1 className="page-title">Tasks</h1>
-          <div className="page-sub">Keep a personal list of property work and track its progress here.</div>
+          <div className="page-sub">Create, assign, and track property work with your on-site team.</div>
         </div>
       </div>
-      <div className="card" style={{ padding: 16, marginBottom: 16 }}>
+      {taskSyncError && <div className="card" role="alert" style={{ padding: 12, marginBottom: 12 }}>{taskSyncError}</div>}
+      <form className="card" onSubmit={submitTask} style={{ padding: 16, marginBottom: 16 }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
-          <input className="role-select" style={{ flex: '2 1 180px' }} placeholder="Task title" value={title} onChange={(e) => setTitle(e.target.value)} />
+          <input className="role-select" aria-label="Task title" style={{ flex: '2 1 180px' }} placeholder="Task title" maxLength="200" value={title} onChange={(e) => setTitle(e.target.value)} required />
           <select className="role-select" aria-label="Task property" style={{ flex: '1 1 140px' }} value={listingId} onChange={(e) => setListingId(e.target.value)}>
             <option value="">Property (optional)</option>
-            {ownerListings.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+            {ownerListings.map((listing) => <option key={listing.id} value={listing.id}>{listing.name}</option>)}
           </select>
-          <select className="role-select" aria-label="Tracked responsible person" style={{ flex: '1 1 140px' }} value={assignee} onChange={(e) => setAssignee(e.target.value)}>
-            <option value="">Responsible person (optional)</option>
-            {FIELD_STAFF.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
-            <option value="agent">Agent</option>
+          <select className="role-select" aria-label="Assign to on-site staff" style={{ flex: '1 1 160px' }} value={assignee} onChange={(e) => setAssignee(e.target.value)}>
+            <option value="">Unassigned</option>
+            {taskAssignees.map((person) => <option key={person.id} value={person.id}>{person.name} · {person.role}</option>)}
           </select>
           <input className="role-select" type="date" aria-label="Task due date" style={{ flex: '0 1 140px' }} value={due} onChange={(e) => setDue(e.target.value)} />
-          <button className="btn btn-primary" type="button" onClick={() => {
-            if (!title.trim()) return;
-            addOwnerTask?.({ title: title.trim(), listingId: listingId || null, assigneeId: assignee || null, dueDate: due || null });
-            setTitle(''); setListingId(''); setAssignee(''); setDue('');
-          }}>+ Add task</button>
+          <button className="btn btn-primary" type="submit">{editingId ? 'Save changes' : '+ Add task'}</button>
+          {editingId && <button className="btn btn-ghost" type="button" onClick={resetForm}>Cancel edit</button>}
         </div>
         <p className="readonly-note" style={{ margin: '10px 0 0' }}>
-          This tracker is saved in this browser and is not shared with your team or synced across devices.
-          Naming a responsible person is a private label, not a work assignment or notification.
-          Use On-site chat to coordinate directly with staff.
+          {taskSyncMode === 'live'
+            ? taskAssignees.length
+              ? 'Tasks sync live with the assigned staff member. They will receive an in-app notification and can complete assigned work.'
+              : 'No field staff accounts are linked yet. Staff must have a Clariva field account to receive assignments.'
+            : 'Demo tasks are stored in this browser and are shared between the owner and on-site demo roles.'}
         </p>
-      </div>
+      </form>
       <div className="card">
         {mine.length === 0 && <div style={{ padding: 24, textAlign: 'center' }} className="readonly-note">No tasks yet.</div>}
-        {mine.map((t) => (
-          <div key={t.id} className="property-readonly" style={{ alignItems: 'center' }}>
+        {mine.map((task) => (
+          <div key={task.id} className="property-readonly owner-task-row" style={{ alignItems: 'center' }}>
             <div style={{ flex: 1 }}>
-              <div style={{ fontWeight: 600, textDecoration: t.done ? 'line-through' : undefined }}>{t.title}</div>
-              <div className="readonly-note">
-                {t.listingName || 'No property'} · {t.assigneeName || 'No responsible person'}
-                {t.dueDate ? ` · due ${t.dueDate}` : ''} · {t.status || (t.done ? 'done' : 'open')}
+              <div style={{ fontWeight: 600, textDecoration: task.done ? 'line-through' : undefined }}>{task.title}</div>
+              <div className="readonly-note">{task.listingName || 'No property'} · {task.assigneeName || 'Unassigned'}
+                {task.dueDate ? ` · due ${task.dueDate}` : ''} · {task.status || (task.done ? 'done' : 'open')}
               </div>
             </div>
-            {!t.done && (
-              <button className="btn btn-ghost" type="button" onClick={() => completeOwnerTask?.(t.id)}>Mark done</button>
-            )}
+            <div className="owner-task-actions">
+              <button className="btn btn-ghost" type="button" onClick={() => startEditing(task)}>Edit</button>
+              {!task.done && <button className="btn btn-ghost" type="button" onClick={() => updateOwnerTask?.(task.id, { status: 'in-progress', done: false })}>In progress</button>}
+              {!task.done && <button className="btn btn-ghost" type="button" onClick={() => completeOwnerTask?.(task.id)}>Complete</button>}
+              <button className="btn btn-ghost" type="button" onClick={() => removeOwnerTask?.(task.id)}>Delete</button>
+            </div>
           </div>
         ))}
       </div>
-    </div>
+    </section>
   );
+}
+
+export function OwnerTasksView({ context }) {
+  return <OwnerTasksPanel context={context} />;
 }
 
 export function OwnerOnsiteChatView({ context }) {
   const {
-    ownerListings = [], FIELD_STAFF = [], dispatchFieldMessage, fieldMessagesAll = [],
-    currentOwner, ownerById, agentById, openProfile,
+    ownerListings = [], onsiteStaff = [], currentOwner, agentById, openProfile,
+    ownerOnsiteThreads = [], ownerOnsiteSyncError, ownerOnsiteSyncing,
+    ownerOnsiteSyncMode, sendOwnerOnsiteChatMessage,
   } = context;
-  const [staffId, setStaffId] = useState(FIELD_STAFF[0]?.id || '');
+  const [staffId, setStaffId] = useState(onsiteStaff[0]?.id || '');
   const [listingId, setListingId] = useState(ownerListings[0]?.id || '');
   const [text, setText] = useState('');
 
-  const owner = ownerById?.(currentOwner);
+  useEffect(() => {
+    if (!ownerListings.some((listing) => listing.id === listingId)) {
+      setListingId(ownerListings[0]?.id || '');
+    }
+    if (!onsiteStaff.some((person) => person.id === staffId)) {
+      setStaffId(onsiteStaff[0]?.id || '');
+    }
+  }, [listingId, onsiteStaff, ownerListings, staffId]);
   const activeListing = ownerListings.find((listing) => listing.id === listingId);
   const hostAgent = activeListing ? agentById?.(activeListing.agentId) : null;
-  const ownerMessages = (fieldMessagesAll || [])
-    .filter((message) => message.fromRole === 'owner' && message.fromId === currentOwner)
-    .sort((first, second) => (second.at || '').localeCompare(first.at || ''));
+  const activeStaff = onsiteStaff.find((person) => person.id === staffId);
+  const activeThread = ownerOnsiteThreads.find((thread) => (
+    thread.listingId === listingId && thread.ownerId === currentOwner && thread.fieldId === staffId
+  ));
+  const sortedThreads = ownerOnsiteThreads.filter((thread) => thread.ownerId === currentOwner).sort((first, second) => (
+    (second.updatedAt || '').localeCompare(first.updatedAt || '')
+  ));
+  const send = async (event) => {
+    event.preventDefault();
+    const sent = await sendOwnerOnsiteChatMessage({
+      listingId,
+      fieldId: staffId,
+      threadId: activeThread?.id,
+      text,
+    });
+    if (sent) setText('');
+  };
 
   return (
     <div className="view active">
       <div className="page-head">
         <div>
           <h1 className="page-title">On-site chat</h1>
-          <div className="page-sub">Have a direct, property-linked conversation with on-site staff. Messages here do not create or assign tasks.</div>
+          <div className="page-sub">Have a direct, property-linked conversation with your on-site team.</div>
         </div>
       </div>
+      {ownerOnsiteSyncError && <div className="card" role="alert" style={{ marginBottom: 12, color: 'var(--danger, #b42318)' }}>{ownerOnsiteSyncError}</div>}
       {hostAgent && (
         <div className="owner-host-contact card">
           <div className="readonly-note">Your hosting contact for {activeListing.name}</div>
@@ -669,43 +634,69 @@ export function OwnerOnsiteChatView({ context }) {
         </div>
       )}
       <div className="card" style={{ padding: 16, marginBottom: 16 }}>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
-          <select className="role-select" aria-label="Chat property" value={listingId} onChange={(e) => setListingId(e.target.value)}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+          <select className="role-select" aria-label="Chat property" value={listingId} onChange={(event) => setListingId(event.target.value)}>
             {ownerListings.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
           </select>
-          <select className="role-select" aria-label="On-site contact" value={staffId} onChange={(e) => setStaffId(e.target.value)}>
-            {FIELD_STAFF.map((f) => <option key={f.id} value={f.id}>{f.name} · {f.role}</option>)}
+          <select className="role-select" aria-label="On-site contact" value={staffId} onChange={(event) => setStaffId(event.target.value)}>
+            {onsiteStaff.map((person) => <option key={person.id} value={person.id}>{person.name} · {person.role}</option>)}
           </select>
-          <input className="role-select" aria-label="On-site message" style={{ flex: 1, minWidth: 180 }} placeholder="Message…" value={text} onChange={(e) => setText(e.target.value)} />
-          <button className="btn btn-primary" type="button" onClick={() => {
-            if (!text.trim()) return;
-            dispatchFieldMessage?.({ toStaffId: staffId, listingId, text: text.trim(), fromRole: 'owner', fromId: currentOwner, fromName: owner?.name });
-            setText('');
-          }}>Send</button>
+          <span className="sync-pill"><span className="sync-dot" />{ownerOnsiteSyncMode === 'live' ? 'Live sync' : 'Demo · this device'}</span>
         </div>
       </div>
+      {sortedThreads.length > 0 && (
+        <div className="card" style={{ marginBottom: 16 }}>
+          <div className="drawer-label" style={{ padding: '16px 18px 0' }}>Your conversations</div>
+          {sortedThreads.map((thread) => (
+            <button
+              key={thread.id}
+              type="button"
+              className="dashboard-row"
+              onClick={() => { setListingId(thread.listingId); setStaffId(thread.fieldId); }}
+            >
+              <ProfileAvatar person={{ name: thread.fieldName }} />
+              <span className="dashboard-row-copy"><b>{thread.fieldName}</b><small>{thread.listingName}</small></span>
+              <span className="thread-preview">{thread.messages.at(-1)?.text || ''}</span>
+            </button>
+          ))}
+        </div>
+      )}
       <div className="card">
-        <div className="drawer-label" style={{ padding: '16px 18px 0' }}>Your conversations</div>
-        {ownerMessages.length === 0 && (
-          <div className="readonly-note" style={{ padding: 20, textAlign: 'center' }}>No conversations yet. Send a message to start one.</div>
-        )}
-        {ownerMessages.map((m) => (
-          <div key={m.id} className="property-readonly" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 4 }}>
-            <div style={{ fontWeight: 600, fontSize: 13 }}>To {FIELD_STAFF.find((f) => f.id === m.toStaffId)?.name || m.toStaffId} · {ownerListings.find((l) => l.id === m.listingId)?.name || m.listingId}</div>
-            <div style={{ fontSize: 13 }}>{m.text}</div>
-            <div className="readonly-note">{m.at ? new Date(m.at).toLocaleString() : ''}</div>
-            {(m.replies || []).map((r) => (
-              <div key={r.id} style={{ marginLeft: 12, padding: 8, background: 'var(--paper)', borderRadius: 8, width: '100%' }}>
-                <b>{r.fromName}</b><span className="readonly-note"> · {new Date(r.at).toLocaleString()}</span>
-                <div style={{ fontSize: 13 }}>{r.text}</div>
-              </div>
-            ))}
-          </div>
-        ))}
+        <div className="drawer-label" style={{ padding: '16px 18px 0' }}>
+          {activeListing?.name || 'Property'} · {activeStaff?.name || 'On-site contact'}
+        </div>
+        <div className="thread-messages" aria-live="polite">
+          {!activeThread?.messages?.length && (
+            <div className="readonly-note" style={{ padding: 20, textAlign: 'center' }}>
+              {ownerOnsiteSyncing ? 'Loading conversations…' : 'No messages yet. Send a message to start this property conversation.'}
+            </div>
+          )}
+          {(activeThread?.messages || []).map((message) => (
+            <div className={`msg ${message.senderRole === 'owner' ? 'mine' : 'them'}`} key={message.id}>
+              <b>{message.senderName}</b>: {message.text}
+              <div className="readonly-note">{message.createdAt ? new Date(message.createdAt).toLocaleString() : ''}</div>
+            </div>
+          ))}
+        </div>
+        <form className="composer" onSubmit={send}>
+          <input
+            type="text"
+            aria-label="On-site message"
+            placeholder="Write a message…"
+            maxLength={2000}
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+            required
+            disabled={!activeListing || !activeStaff}
+          />
+          <button className="btn btn-primary" type="submit" disabled={!text.trim() || !activeListing || !activeStaff}>Send</button>
+        </form>
       </div>
     </div>
   );
 }
+
+import FieldTeamView from './FieldTeamView';
 
 export default function OwnerViews({ view, context }) {
   switch (view) {
@@ -717,6 +708,9 @@ export default function OwnerViews({ view, context }) {
     case 'owner-notices': return <OwnerNoticesView context={context} />;
     case 'owner-job-updates': return <OwnerJobUpdatesView context={context} />;
     case 'owner-agent-hub': return <OwnerAgentHubView context={context} />;
+    case 'owner-agent-directory': return <OwnerAgentDirectoryView context={context} />;
+    case 'owner-field-team': return <FieldTeamView context={context} />;
+    case 'owner-holds': return <OwnerHoldRequestsView context={context} />;
     case 'owner-tasks': return <OwnerTasksView context={context} />;
     case 'owner-onsite-chat': return <OwnerOnsiteChatView context={context} />;
     default: return null;

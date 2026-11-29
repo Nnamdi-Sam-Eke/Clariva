@@ -38,6 +38,8 @@ export default function TopBar({
   profilePhotoURL = '',
   returnToOwnerPortal = null,
   onOpenProfile,
+  unreadNotifications = 0,
+  onOpenNotifications,
 }) {
   const [activeResult, setActiveResult] = useState(0);
   const brandLabel = isOperatingAsSubagent ? 'Sub-agent' : BRAND_TAG[currentRole];
@@ -160,6 +162,12 @@ export default function TopBar({
               {currentRole === 'field' && FIELD_STAFF.map((f) => <option key={f.id} value={f.id}>Viewing as {f.name}</option>)}
             </select>
           </>
+        )}
+        {onOpenNotifications && (
+          <button type="button" className="bell-btn" onClick={onOpenNotifications} aria-label={unreadNotifications ? `Notification center, ${unreadNotifications} unread` : 'Notification center'}>
+            <Icon name="bell" />
+            {unreadNotifications > 0 && <span className="bell-count" aria-hidden="true">{unreadNotifications > 99 ? '99+' : unreadNotifications}</span>}
+          </button>
         )}
         <div className="sync-pill" id="context-pill">
           {isOperatingAsSubagent

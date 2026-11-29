@@ -5,6 +5,7 @@ import {
   getDoc,
   getDocs,
   setDoc,
+  updateDoc,
   addDoc,
   query,
   where,
@@ -35,6 +36,36 @@ export async function upsertUserProfile(uid, data) {
     { ...data, updatedAt: serverTimestamp() },
     { merge: true },
   );
+}
+
+export async function saveGuestBookmarks(uid, listingIds) {
+  if (typeof uid !== 'string' || !uid || !Array.isArray(listingIds)
+    || listingIds.length > 500
+    || listingIds.some((listingId) => typeof listingId !== 'string' || !listingId)) {
+    throw new Error('Saved listings could not be updated because the bookmark data is invalid.');
+  }
+  await updateDoc(doc(db, COLLECTIONS.users, uid), {
+    savedListingIds: [...new Set(listingIds)],
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function createSharedCatalogue() {
+  const createCatalogue = httpsCallable(functions, 'createSharedCatalogue');
+  const response = await createCatalogue();
+  if (typeof response.data?.token !== 'string') {
+    throw new Error('The catalogue link could not be created.');
+  }
+  return response.data.token;
+}
+
+export async function getSharedCatalogue(token) {
+  const fetchCatalogue = httpsCallable(functions, 'getSharedCatalogue');
+  const response = await fetchCatalogue({ token });
+  if (!Array.isArray(response.data?.listings)) {
+    throw new Error('The shared catalogue could not be loaded.');
+  }
+  return response.data;
 }
 
 export async function findUserByProfileId(role, profileId) {
@@ -119,6 +150,214 @@ export function watchWorkspaceListings({ role, profileId, onChange, onError }) {
       ...listingDoc.data(),
     })));
   }, onError);
+}
+
+function taskFromSnapshot(snapshot) {
+  const data = snapshot.data();
+  return {
+    ...data,
+    id: snapshot.id,
+    dueDate: data.dueDate || '',
+    status: data.done ? 'done' : (data.status || 'open'),
+    done: Boolean(data.done),
+    createdAt: isoDate(data.createdAt),
+    updatedAt: isoDate(data.updatedAt),
+  };
+}
+
+export function watchOwnerTasks({ role, uid, profileId, onChange, onError }) {
+  const constraints = role === 'owner'
+    ? [where('ownerUid', '==', uid), where('ownerId', '==', profileId)]
+    : [where('assigneeUid', '==', uid)];
+  const taskQuery = query(collection(db, COLLECTIONS.ownerTasks), ...constraints);
+
+  return onSnapshot(taskQuery, (snapshot) => {
+    onChange(snapshot.docs.map(taskFromSnapshot));
+  }, onError);
+}
+
+export async function listFieldAccounts() {
+  const accountsQuery = query(collection(db, COLLECTIONS.users), where('role', '==', 'field'));
+  const snapshot = await getDocs(accountsQuery);
+  return snapshot.docs.map((userDoc) => {
+    const data = userDoc.data();
+    return {
+      id: data.fieldProfileId || userDoc.id,
+      uid: userDoc.id,
+      name: data.name || data.email || 'Field staff',
+      role: data.title || data.fieldRole || 'On-site staff',
+    };
+  });
+}
+
+export async function saveOwnerTask(task) {
+  const { id, ...data } = task;
+  const taskRef = doc(db, COLLECTIONS.ownerTasks, id);
+  await setDoc(taskRef, { ...data, updatedAt: serverTimestamp() }, { merge: false });
+  return id;
+}
+
+export async function updateOwnerTask(taskId, changes) {
+  await setDoc(
+    doc(db, COLLECTIONS.ownerTasks, taskId),
+    { ...changes, updatedAt: serverTimestamp() },
+    { merge: true },
+  );
+}
+
+export async function deleteOwnerTask(taskId) {
+  await deleteDoc(doc(db, COLLECTIONS.ownerTasks, taskId));
+}
+
+export function watchTaskNotifications({ uid, onChange, onError }) {
+  const notificationsQuery = query(
+    collection(db, COLLECTIONS.taskNotifications),
+    where('recipientUid', '==', uid),
+  );
+  return onSnapshot(notificationsQuery, (snapshot) => {
+    onChange(snapshot.docs.map((notificationDoc) => ({
+      ...notificationDoc.data(),
+      id: notificationDoc.id,
+      createdAt: isoDate(notificationDoc.data().createdAt),
+    })));
+  }, onError);
+}
+
+export async function createTaskNotification({ taskId, recipientUid, title, body }) {
+  const notificationRef = doc(collection(db, COLLECTIONS.taskNotifications));
+  await setDoc(notificationRef, {
+    taskId,
+    recipientUid,
+    title,
+    body,
+    read: false,
+    createdAt: serverTimestamp(),
+  });
+}
+
+export async function markTaskNotificationRead(notificationId) {
+  await setDoc(
+    doc(db, COLLECTIONS.taskNotifications, notificationId),
+    { read: true },
+    { merge: true },
+  );
+}
+
+function ownerOnsiteThreadFromSnapshot(snapshot) {
+  const data = snapshot.data();
+  return {
+    ...data,
+    id: snapshot.id,
+    messages: (Array.isArray(data.messages) ? data.messages : []).map((message, index) => ({
+      ...message,
+      id: message.id || `${snapshot.id}-message-${index}`,
+      createdAt: isoDate(message.createdAt),
+    })),
+    createdAt: isoDate(data.createdAt),
+    updatedAt: isoDate(data.updatedAt),
+  };
+}
+
+export function watchOwnerOnsiteThreads({ role, uid, profileId, onChange, onError }) {
+  if (!['owner', 'field'].includes(role) || !uid || !profileId) {
+    throw new Error('Owner/on-site chat requires a signed-in owner or field account.');
+  }
+  const participantFields = role === 'owner'
+    ? [['ownerUid', uid], ['ownerId', profileId]]
+    : [['fieldUid', uid], ['fieldId', profileId]];
+  const threadsQuery = query(
+    collection(db, COLLECTIONS.ownerOnsiteThreads),
+    ...participantFields.map(([field, value]) => where(field, '==', value)),
+  );
+  return onSnapshot(threadsQuery, (snapshot) => {
+    onChange(snapshot.docs
+      .map(ownerOnsiteThreadFromSnapshot)
+      .sort((first, second) => second.updatedAt.localeCompare(first.updatedAt)));
+  }, onError);
+}
+
+export async function sendOwnerOnsiteMessage({
+  threadId,
+  senderRole,
+  senderUid,
+  senderId,
+  senderName,
+  ownerUid,
+  ownerId,
+  ownerName,
+  fieldUid,
+  fieldId,
+  fieldName,
+  listingId,
+  listingName,
+  text,
+}) {
+  const body = String(text || '').trim();
+  if (!threadId || !senderUid || !ownerUid || !ownerId || !fieldUid || !fieldId || !listingId) {
+    throw new Error('Choose a property and a linked on-site contact before sending.');
+  }
+  if (!['owner', 'field'].includes(senderRole) || senderUid !== (senderRole === 'owner' ? ownerUid : fieldUid)) {
+    throw new Error('The signed-in account is not a participant in this on-site conversation.');
+  }
+  if (!body || body.length > 2000) {
+    throw new Error('Enter a message of 2,000 characters or fewer.');
+  }
+
+  const threadRef = doc(db, COLLECTIONS.ownerOnsiteThreads, threadId);
+  const message = {
+    id: `${senderUid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    senderRole,
+    senderUid,
+    senderId,
+    senderName,
+    text: body,
+    createdAt: new Date().toISOString(),
+  };
+
+  await runTransaction(db, async (transaction) => {
+    const snapshot = await transaction.get(threadRef);
+    if (snapshot.exists()) {
+      const current = snapshot.data();
+      if (
+        current.ownerUid !== ownerUid
+        || current.ownerId !== ownerId
+        || current.fieldUid !== fieldUid
+        || current.fieldId !== fieldId
+        || current.listingId !== listingId
+      ) {
+        throw new Error('This on-site conversation belongs to a different property or participant.');
+      }
+      if (!Array.isArray(current.messages)) {
+        throw new Error('This on-site conversation has invalid message history.');
+      }
+      transaction.update(threadRef, {
+        messages: [...current.messages, message],
+        unreadOwner: senderRole === 'owner' ? 0 : (Number(current.unreadOwner) || 0) + 1,
+        unreadField: senderRole === 'field' ? 0 : (Number(current.unreadField) || 0) + 1,
+        updatedAt: serverTimestamp(),
+      });
+      return;
+    }
+
+    if (senderRole !== 'owner') {
+      throw new Error('An owner must start an on-site conversation.');
+    }
+    transaction.set(threadRef, {
+      ownerUid,
+      ownerId,
+      ownerName,
+      fieldUid,
+      fieldId,
+      fieldName,
+      listingId,
+      listingName,
+      messages: [message],
+      unreadOwner: 0,
+      unreadField: 1,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  });
 }
 
 function reservationFromData(id, data) {

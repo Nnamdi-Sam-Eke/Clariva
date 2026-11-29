@@ -27,8 +27,11 @@ async function seedData() {
     await Promise.all([
       setDoc(doc(firestore, 'users/agent-uid'), { role: 'agent', agentProfileId: 'agent-profile' }),
       setDoc(doc(firestore, 'users/owner-uid'), { role: 'owner', ownerProfileId: 'owner-profile' }),
+      setDoc(doc(firestore, 'users/other-owner-uid'), { role: 'owner', ownerProfileId: 'another-owner' }),
       setDoc(doc(firestore, 'users/client-uid'), { role: 'client', guestProfileId: 'guest-profile' }),
       setDoc(doc(firestore, 'users/other-client'), { role: 'client', guestProfileId: 'other-guest' }),
+      setDoc(doc(firestore, 'users/field-uid'), { role: 'field', fieldProfileId: 'field-profile', name: 'Field staff' }),
+      setDoc(doc(firestore, 'users/other-field-uid'), { role: 'field', fieldProfileId: 'other-field-profile', name: 'Other staff' }),
       setDoc(doc(firestore, 'listings/owned-listing'), {
         agentId: 'agent-profile',
         ownerId: 'owner-profile',
@@ -75,6 +78,115 @@ afterAll(async () => {
 });
 
 describe('Firestore and Storage role rules', () => {
+  it('scopes owner tasks to the owner and assigned field account', async () => {
+    const ownerDb = testEnv.authenticatedContext('owner-uid').firestore();
+    const fieldDb = testEnv.authenticatedContext('field-uid').firestore();
+    const otherOwnerDb = testEnv.authenticatedContext('other-owner').firestore();
+    const task = {
+      ownerUid: 'owner-uid',
+      ownerId: 'owner-profile',
+      title: 'Inspect the pump',
+      listingId: 'owned-listing',
+      listingName: 'Owned stay',
+      assigneeUid: 'field-uid',
+      assigneeId: 'field-profile',
+      assigneeName: 'Field staff',
+      dueDate: '2030-07-12',
+      status: 'open',
+      done: false,
+      createdAt: new Date().toISOString(),
+    };
+
+    await assertSucceeds(setDoc(doc(ownerDb, 'ownerTasks/task-1'), task));
+    await assertSucceeds(getDoc(doc(ownerDb, 'ownerTasks/task-1')));
+    await assertSucceeds(getDoc(doc(fieldDb, 'ownerTasks/task-1')));
+    await assertFails(getDoc(doc(otherOwnerDb, 'ownerTasks/task-1')));
+    await assertFails(updateDoc(doc(fieldDb, 'ownerTasks/task-1'), { title: 'Take over task' }));
+    await assertSucceeds(updateDoc(doc(fieldDb, 'ownerTasks/task-1'), { done: true, status: 'done' }));
+
+    await assertSucceeds(setDoc(doc(ownerDb, 'taskNotifications/assigned-1'), {
+      taskId: 'task-1',
+      recipientUid: 'field-uid',
+      title: 'Task assigned to you',
+      body: 'Inspect the pump · Owned stay',
+      read: false,
+      createdAt: new Date().toISOString(),
+    }));
+    await assertSucceeds(getDoc(doc(fieldDb, 'taskNotifications/assigned-1')));
+    await assertFails(getDoc(doc(ownerDb, 'taskNotifications/assigned-1')));
+    await assertSucceeds(updateDoc(doc(fieldDb, 'taskNotifications/assigned-1'), { read: true }));
+  });
+
+  it('scopes owner/on-site threads to the property owner and selected field account', async () => {
+    const ownerDb = testEnv.authenticatedContext('owner-uid').firestore();
+    const fieldDb = testEnv.authenticatedContext('field-uid').firestore();
+    const otherOwnerDb = testEnv.authenticatedContext('other-owner-uid').firestore();
+    const otherFieldDb = testEnv.authenticatedContext('other-field-uid').firestore();
+    const thread = {
+      ownerUid: 'owner-uid',
+      ownerId: 'owner-profile',
+      ownerName: 'Owner',
+      fieldUid: 'field-uid',
+      fieldId: 'field-profile',
+      fieldName: 'Field staff',
+      listingId: 'owned-listing',
+      listingName: 'Owned stay',
+      messages: [{
+        id: 'owner-message-1',
+        senderRole: 'owner',
+        senderUid: 'owner-uid',
+        senderId: 'owner-profile',
+        senderName: 'Owner',
+        text: 'Please check the pump.',
+        createdAt: new Date().toISOString(),
+      }],
+      unreadOwner: 0,
+      unreadField: 1,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    await assertSucceeds(setDoc(doc(ownerDb, 'ownerOnsiteThreads/owned-listing__owner-uid__field-uid'), thread));
+    await assertSucceeds(getDoc(doc(ownerDb, 'ownerOnsiteThreads/owned-listing__owner-uid__field-uid')));
+    await assertSucceeds(getDoc(doc(fieldDb, 'ownerOnsiteThreads/owned-listing__owner-uid__field-uid')));
+    await assertFails(getDoc(doc(otherOwnerDb, 'ownerOnsiteThreads/owned-listing__owner-uid__field-uid')));
+    await assertFails(getDoc(doc(otherFieldDb, 'ownerOnsiteThreads/owned-listing__owner-uid__field-uid')));
+    await assertFails(setDoc(doc(fieldDb, 'ownerOnsiteThreads/field-created'), thread));
+    await assertFails(setDoc(doc(ownerDb, 'ownerOnsiteThreads/wrong-property'), {
+      ...thread,
+      listingId: 'other-owner-listing',
+    }));
+
+    await assertSucceeds(updateDoc(doc(fieldDb, 'ownerOnsiteThreads/owned-listing__owner-uid__field-uid'), {
+      messages: [...thread.messages, {
+        id: 'field-message-1',
+        senderRole: 'field',
+        senderUid: 'field-uid',
+        senderId: 'field-profile',
+        senderName: 'Field staff',
+        text: 'I will inspect it now.',
+        createdAt: new Date().toISOString(),
+      }],
+      unreadOwner: 1,
+      unreadField: 0,
+      updatedAt: new Date().toISOString(),
+    }));
+    await assertFails(updateDoc(doc(otherFieldDb, 'ownerOnsiteThreads/owned-listing__owner-uid__field-uid'), {
+      messages: [...thread.messages, {
+        id: 'intruder-message',
+        senderRole: 'field',
+        senderUid: 'other-field-uid',
+        senderId: 'other-field-uid',
+        senderName: 'Intruder',
+        text: 'Unauthorized',
+        createdAt: new Date().toISOString(),
+      }],
+      unreadOwner: 1,
+      unreadField: 0,
+      updatedAt: new Date().toISOString(),
+    }));
+  });
+
   it('lets agents manage only listings assigned to their profile', async () => {
     const firestore = testEnv.authenticatedContext('agent-uid').firestore();
     await assertSucceeds(getDoc(doc(firestore, 'listings/owned-listing')));
@@ -119,7 +231,17 @@ describe('Firestore and Storage role rules', () => {
       location: 'Lagos',
       listingIds: ['owned-listing'],
     }));
+    await assertSucceeds(updateDoc(doc(clientDb, 'users/client-uid'), {
+      savedListingIds: ['owned-listing'],
+    }));
+    await assertFails(updateDoc(doc(clientDb, 'users/client-uid'), {
+      savedListingIds: Array.from({ length: 501 }, (_, index) => `listing-${index}`),
+    }));
     await assertFails(updateDoc(doc(clientDb, 'users/client-uid'), { role: 'agent' }));
+    const agentDb = testEnv.authenticatedContext('agent-uid').firestore();
+    await assertFails(updateDoc(doc(agentDb, 'users/agent-uid'), {
+      savedListingIds: ['owned-listing'],
+    }));
   });
 
   it('stores profile and listing images under the correct authenticated owner', async () => {

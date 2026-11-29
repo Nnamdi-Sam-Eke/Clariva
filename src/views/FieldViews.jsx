@@ -21,10 +21,14 @@ function FieldTodayView({ context }) {
     currentStaffMember,
     fieldTasks = [],
     fieldMessages = [],
+    ownerTasks = [],
+    taskNotifications = [],
+    markTaskNotificationRead,
+    completeOwnerTask,
+    taskSyncError,
     completeFieldTask,
     markFieldMessageRead,
     listingById,
-    guestById,
     fmtDate,
     go,
   } = context;
@@ -39,12 +43,22 @@ function FieldTodayView({ context }) {
     if (filter === 'done') return t.done;
     if (filter === 'overdue') return t.overdue && !t.done;
     return true;
-  });
+  }).sort((first, second) => (
+    Number(Boolean(first.done)) - Number(Boolean(second.done))
+    || Number(Boolean(second.overdue)) - Number(Boolean(first.overdue))
+    || (first.dueDate || '9999').localeCompare(second.dueDate || '9999')
+  ));
 
   const openCount = fieldTasks.filter((t) => !t.done).length;
   const overdueCount = fieldTasks.filter((t) => t.overdue && !t.done).length;
   const dueTodayCount = fieldTasks.filter((task) => !task.done && task.dueDate === new Date().toISOString().slice(0, 10)).length;
   const unread = [...fieldMessages].filter((m) => !m.read).sort((a, b) => b.at.localeCompare(a.at));
+  const assignedOwnerTasks = ownerTasks
+    .filter((task) => task.assigneeId === currentStaffMember?.id || task.assigneeUid === currentStaffMember?.uid)
+    .sort((first, second) => (first.done === second.done ? (first.dueDate || '').localeCompare(second.dueDate || '') : Number(first.done) - Number(second.done)));
+  const taskAlerts = taskNotifications
+    .filter((notification) => notification.recipientUid === currentStaffMember?.id || notification.recipientUid === currentStaffMember?.uid)
+    .sort((first, second) => second.createdAt.localeCompare(first.createdAt));
 
   const onComplete = async (task) => {
     const key = `${task.resId}-${task.taskIndex}`;
@@ -107,6 +121,30 @@ function FieldTodayView({ context }) {
         <div className="card field-dashboard-metric"><span className="field-dashboard-metric-icon">{unread.length}</span><div><b>{unread.length}</b><small>Unread updates</small></div></div>
       </div>
 
+      {(assignedOwnerTasks.length > 0 || taskAlerts.length > 0 || taskSyncError) && (
+        <section className="field-home-alerts" style={{ marginBottom: 18 }}>
+          <div className="field-section-label">Owner-assigned tasks</div>
+          {taskSyncError && <div className="card" role="alert" style={{ padding: 12, marginBottom: 10 }}>{taskSyncError}</div>}
+          {taskAlerts.filter((notification) => !notification.read).map((notification) => (
+            <article key={notification.id} className="card" style={{ padding: 12, marginBottom: 8 }}>
+              <b>{notification.title}</b>
+              <div>{notification.body}</div>
+              <button className="btn btn-ghost" type="button" onClick={() => markTaskNotificationRead?.(notification.id)}>Mark notification read</button>
+            </article>
+          ))}
+          {assignedOwnerTasks.length === 0 && !taskSyncError && <div className="card readonly-note" style={{ padding: 14 }}>No tasks have been assigned to you.</div>}
+          {assignedOwnerTasks.map((task) => (
+            <article key={task.id} className="card" style={{ padding: 14, marginBottom: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+              <div>
+                <b>{task.title}</b>
+                <div className="readonly-note">{task.listingName || 'No property'} · {task.dueDate ? `Due ${fmtDate(task.dueDate)}` : 'No due date'} · {task.status || 'open'}</div>
+              </div>
+              {!task.done && <button className="btn btn-primary" type="button" onClick={() => completeOwnerTask?.(task.id)}>Mark complete</button>}
+            </article>
+          ))}
+        </section>
+      )}
+
       {/* Unread alerts on home so they are not buried */}
       {unread.length > 0 && (
         <section className="field-home-alerts" style={{ marginBottom: 18 }}>
@@ -147,10 +185,11 @@ function FieldTodayView({ context }) {
         </section>
       )}
 
-      <div className="field-section-label" style={{ marginBottom: 10 }}>Your jobs</div>
+      <div className="field-section-label" style={{ marginBottom: 4 }}>Your jobs</div>
+      <div className="readonly-note" style={{ marginBottom: 10 }}>Only jobs, messages and homes assigned to you appear here. Tap “Mark complete” when a job is finished.</div>
       <div className="field-filter-pills" style={{ marginBottom: 12 }}>
         {[
-          { id: 'open', label: 'Open' },
+          { id: 'open', label: 'To do' },
           { id: 'overdue', label: 'Overdue' },
           { id: 'done', label: 'Done' },
           { id: 'all', label: 'All' },
@@ -168,12 +207,11 @@ function FieldTodayView({ context }) {
 
       <div className="field-task-list">
         {filtered.length === 0 && (
-          <div className="field-empty">Nothing in this list.</div>
+          <div className="field-empty">{filter === 'open' ? 'You are all caught up. New jobs from your agent or the owner will appear here.' : 'Nothing in this list.'}</div>
         )}
         {filtered.map((task) => {
           const key = `${task.resId}-${task.taskIndex}`;
           const listing = listingById(task.listingId);
-          const guest = guestById(task.guestId);
           return (
             <article
               className={`field-task-card ${task.overdue && !task.done ? 'is-overdue' : ''} ${task.done ? 'is-done' : ''}`}
@@ -189,7 +227,6 @@ function FieldTodayView({ context }) {
               <h2 className="field-task-title">{task.t}</h2>
               <div className="field-task-meta">
                 <div><Icon name="home2" /> {listing?.name || 'Home'}</div>
-                {guest && <div><Icon name="user" /> Guest: {guest.name}</div>}
                 {task.dueDate && <div><Icon name="cal" /> Due {fmtDate(task.dueDate)}</div>}
               </div>
               {task.accessCode && !task.done && (
@@ -291,12 +328,19 @@ function FieldMessagesView({ context }) {
     currentStaffMember,
     openProfile,
     profileForPerson,
+    ownerOnsiteThreads = [],
+    ownerOnsiteSyncError,
+    ownerOnsiteSyncing,
+    ownerOnsiteSyncMode,
+    sendOwnerOnsiteChatMessage,
   } = context;
   const [replyDraft, setReplyDraft] = useState({});
+  const [ownerReplyDraft, setOwnerReplyDraft] = useState({});
   const [busyId, setBusyId] = useState('');
 
   const sorted = [...fieldMessages].sort((a, b) => b.at.localeCompare(a.at));
   const unread = sorted.filter((m) => !m.read).length;
+  const staffOwnerThreads = ownerOnsiteThreads.filter((thread) => thread.fieldId === currentStaffMember?.id);
 
   const onReply = async (msgId) => {
     const text = (replyDraft[msgId] || '').trim();
@@ -313,6 +357,28 @@ function FieldMessagesView({ context }) {
       setBusyId('');
     }
   };
+  const onOwnerReply = async (thread) => {
+    const text = (ownerReplyDraft[thread.id] || '').trim();
+    if (!text) return;
+    setBusyId(thread.id);
+    try {
+      const sent = await sendOwnerOnsiteChatMessage({
+        threadId: thread.id,
+        listingId: thread.listingId,
+        fieldId: thread.fieldId,
+        text,
+      });
+      if (sent) {
+        setOwnerReplyDraft((previous) => {
+          const next = { ...previous };
+          delete next[thread.id];
+          return next;
+        });
+      }
+    } finally {
+      setBusyId('');
+    }
+  };
 
   return (
     <div className="view active field-view">
@@ -325,6 +391,49 @@ function FieldMessagesView({ context }) {
           </div>
         </div>
       </div>
+      {ownerOnsiteSyncError && <div className="card" role="alert" style={{ marginBottom: 12, color: 'var(--danger, #b42318)' }}>{ownerOnsiteSyncError}</div>}
+      <section className="field-msg-list" aria-label="Owner property conversations">
+        <h2 className="section-title">Owner conversations</h2>
+        {ownerOnsiteSyncing && staffOwnerThreads.length === 0 && <div className="field-empty">Loading owner conversations…</div>}
+        {!ownerOnsiteSyncing && staffOwnerThreads.length === 0 && <div className="field-empty">No owner conversations yet.</div>}
+        {staffOwnerThreads.map((thread) => (
+          <article key={thread.id} className="field-msg-card from-owner">
+            <div className="field-msg-top">
+              <span className="field-msg-from">{thread.ownerName}<span className="field-msg-role"> · owner</span></span>
+              <span className="sync-pill"><span className="sync-dot" />{ownerOnsiteSyncMode === 'live' ? 'Live sync' : 'Demo · this device'}</span>
+            </div>
+            <div className="field-msg-listing"><Icon name="home2" /> {thread.listingName}</div>
+            <div className="thread-messages" aria-live="polite">
+              {thread.messages.map((message) => (
+                <div className={`msg ${message.senderRole === 'field' ? 'mine' : 'them'}`} key={message.id}>
+                  <b>{message.senderName}</b>: {message.text}
+                  <div className="readonly-note">{message.createdAt ? new Date(message.createdAt).toLocaleString() : ''}</div>
+                </div>
+              ))}
+            </div>
+            <div className="field-msg-reply-row">
+              <input
+                className="field-note-input"
+                type="text"
+                aria-label={`Reply to ${thread.ownerName} about ${thread.listingName}`}
+                placeholder="Reply…"
+                value={ownerReplyDraft[thread.id] || ''}
+                onChange={(event) => setOwnerReplyDraft((previous) => ({ ...previous, [thread.id]: event.target.value }))}
+                maxLength={2000}
+              />
+              <button
+                type="button"
+                className="btn btn-ghost"
+                style={{ padding: '8px 12px', fontSize: 13 }}
+                disabled={busyId === thread.id || !(ownerReplyDraft[thread.id] || '').trim()}
+                onClick={() => onOwnerReply(thread)}
+              >
+                {busyId === thread.id ? '…' : 'Send'}
+              </button>
+            </div>
+          </article>
+        ))}
+      </section>
       <div className="field-msg-list">
         {sorted.length === 0 && <div className="field-empty">No messages yet.</div>}
         {sorted.map((msg) => {
@@ -412,7 +521,7 @@ function toISODate(date) {
 function FieldCalendarView({ context }) {
   const {
     maintenanceBlocks = [],
-    listings = [],
+    fieldListings: listings = [],
     listingById,
     fmtDate,
     RESERVATIONS = [],
@@ -567,6 +676,7 @@ function FieldCalendarView({ context }) {
           })}
         </div>
 
+        {homes.length === 0 && <div className="field-empty">Homes appear here once an agent or owner gives you a job at them.</div>}
         <div className="field-cal-legend" aria-hidden="true">
           <span><i className="field-leg free" /> Free</span>
           <span><i className="field-leg guest" /> Guest</span>
@@ -593,7 +703,7 @@ function FieldCalendarView({ context }) {
                 <>
                   <b>Guest in the home</b>
                   <div className="readonly-note">
-                    {fmtDate(selected.detail?.in)} → {fmtDate(selected.detail?.out)} · {selected.detail?.id}
+                    {fmtDate(selected.detail?.in)} → {fmtDate(selected.detail?.out)}
                   </div>
                 </>
               )}
@@ -645,8 +755,9 @@ function FieldCalendarView({ context }) {
 }
 
 function FieldPropertiesView({ context }) {
-  const { fieldTasks = [], listingById, maintenanceBlocks = [] } = context;
+  const { fieldTasks = [], listingById, maintenanceBlocks = [], fieldListings = [] } = context;
   const byListing = {};
+  fieldListings.forEach((home) => { byListing[home.id] = { open: 0, done: 0, maint: 0 }; });
   fieldTasks.forEach((t) => {
     if (!byListing[t.listingId]) byListing[t.listingId] = { open: 0, done: 0, accessCode: t.accessCode, maint: 0 };
     if (t.done) byListing[t.listingId].done += 1;
@@ -654,7 +765,7 @@ function FieldPropertiesView({ context }) {
     if (t.accessCode) byListing[t.listingId].accessCode = t.accessCode;
   });
   maintenanceBlocks.forEach((b) => {
-    if (!byListing[b.listing]) byListing[b.listing] = { open: 0, done: 0, maint: 0 };
+    if (!byListing[b.listing]) return;
     byListing[b.listing].maint = (byListing[b.listing].maint || 0) + 1;
   });
 
@@ -665,11 +776,11 @@ function FieldPropertiesView({ context }) {
       <div className="page-head">
         <div>
           <h1 className="page-title">Homes</h1>
-          <div className="page-sub">Places with your jobs or blocked dates.</div>
+          <div className="page-sub">The homes you work at, with your open jobs and any blocked dates.</div>
         </div>
       </div>
       <div className="field-prop-list">
-        {ids.length === 0 && <div className="field-empty">No homes yet.</div>}
+        {ids.length === 0 && <div className="field-empty">No homes yet. They appear here once an agent or owner gives you a job.</div>}
         {ids.map((id) => {
           const listing = listingById(id);
           const info = byListing[id];

@@ -15,7 +15,34 @@ export const ICONS = {
   link: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M10 13a5 5 0 0 0 7.5.5l2-2a5 5 0 0 0-7-7l-1.5 1.5"/><path d="M14 11a5 5 0 0 0-7.5-.5l-2 2a5 5 0 0 0 7 7l1.5-1.5"/></svg>'
 };
 
-export const CAL_START = new Date('2026-08-20T00:00:00');
+// The demo seed was authored around Aug 2026. Every seeded date is shifted so the demo always looks
+// live (the calendar opens on today's month). Anchoring on Aug 26 keeps the original mix: the Aug 21-25
+// stays are already finished (so reviews can be demoed) and later stays are upcoming.
+export const SEED_ANCHOR = '2026-08-26';
+function startOfToday() {
+  const now = new Date();
+  now.setHours(0, 0, 0, 0);
+  return now;
+}
+export const CAL_START = startOfToday();
+function isoOf(date) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+export const SEED_SHIFT_DAYS = Math.round(
+  (CAL_START.getTime() - new Date(`${SEED_ANCHOR}T00:00:00`).getTime()) / 86400000,
+);
+/** Shift a seeded YYYY-MM-DD (or ISO timestamp) forward so it stays relative to today. */
+export function shiftSeedDate(value, days = SEED_SHIFT_DAYS) {
+  if (typeof value !== 'string' || !days) return value;
+  const datePart = value.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(datePart)) return value;
+  const shifted = new Date(`${datePart}T00:00:00`);
+  shifted.setDate(shifted.getDate() + days);
+  return `${isoOf(shifted)}${value.slice(10)}`;
+}
 export const CAL_DAYS = 28;
 export const PHOTO_TINTS = ['var(--teal-soft)', 'var(--clay-soft)', 'var(--blue-soft)', 'var(--success-soft)', 'var(--warning-soft)'];
 export const CHANNEL_COLOR = { 'Booking.com': '#2C5F58', Airbnb: '#B9793F', Direct: '#3D6EA6' };
@@ -48,7 +75,7 @@ export const FIELD_STAFF = [
   { id: 'F3', name: 'Chioma Eze', role: 'Cleaner', skills: ['cleaning'], phone: '+234 803 555 0103' },
 ];
 
-export const FIELD_MESSAGES_SEED = [
+export const RAW_FIELD_MESSAGES_SEED = [
   { id: 'fm-1', toStaffId: 'F1', fromRole: 'agent', fromId: 'A1', fromName: 'Sam Adeyemi', listingId: 'L1', text: 'Villa Lagos checkout cleaning is priority — guest left at 10am, next arrival is 3pm.', at: '2026-08-20T10:15:00', read: false, type: 'dispatch' },
   { id: 'fm-2', toStaffId: 'F1', fromRole: 'agent', fromId: 'A1', fromName: 'Sam Adeyemi', listingId: 'L5', text: 'Garden Cottage also needs turnover today after Tom Becker departs.', at: '2026-08-20T10:18:00', read: false, type: 'dispatch' },
   { id: 'fm-3', toStaffId: 'F2', fromRole: 'owner', fromId: 'O1', fromName: 'Adaeze Nwosu', listingId: 'L1', text: '[Maintenance] Please confirm the AC at Villa Lagos was serviced before the next guest arrives.', at: '2026-08-20T09:00:00', read: false, type: 'owner-request' },
@@ -57,7 +84,7 @@ export const FIELD_MESSAGES_SEED = [
 ];
 
 /** Seed maintenance blocks — visible on field calendar only as maintenance */
-export const MAINTENANCE_BLOCKS_SEED = [
+export const RAW_MAINTENANCE_BLOCKS_SEED = [
   { id: 'MAINT-seed-1', listing: 'L1', in: '2026-08-26', out: '2026-08-28', reason: 'AC service + filter replacement', actorRole: 'owner', actorId: 'O1', createdAt: '2026-08-19T12:00:00' },
   { id: 'MAINT-seed-2', listing: 'L4', in: '2026-08-22', out: '2026-08-23', reason: 'Shower pressure repair', actorRole: 'agent', actorId: 'A2', createdAt: '2026-08-20T08:00:00' },
 ];
@@ -71,13 +98,13 @@ export const GUESTS = [
   { id: 'G6', name: 'James Okafor', vip: false, stays: 3, notes: 'Books Beach House every summer.', contact: 'j.okafor@mail.com · +234 701 555 0177' },
 ];
 
-export const NOTICES = [
+export const RAW_NOTICES = [
   { id: 'N1', ownerId: 'O1', agentId: 'A1', date: '2026-09-14', text: 'Please confirm the AC at Villa Lagos was serviced before the next guest arrives.' },
   { id: 'N2', ownerId: 'O1', agentId: 'A2', date: '2026-09-10', text: 'Payout schedule is moving from monthly to bi-weekly starting next month.' },
   { id: 'N3', ownerId: 'O3', agentId: 'A1', date: '2026-09-08', text: 'Great work on the last two Beach House reviews — thank you!' },
 ];
 
-export const RESERVATIONS = [
+export const RAW_RESERVATIONS = [
   { id: 'RES-10482', guest: 'G1', listing: 'L1', in: '2026-08-21', out: '2026-08-25', channel: 'Booking.com', status: 'confirmed', paid: 1240, paidStatus: 'Paid', request: 'Late check-in requested (after 9pm).', tasks: [{ t: 'Pre-arrival inspection', done: true }, { t: 'Cleaning after checkout', done: false, overdue: true, assignee: 'F1', kind: 'cleaning', accessCode: '4821' }] },
   { id: 'RES-10483', guest: 'G2', listing: 'L1', in: '2026-08-27', out: '2026-08-30', channel: 'Direct', status: 'confirmed', paid: 860, paidStatus: 'Paid', request: '—', tasks: [{ t: 'Welcome message', done: true }, { t: 'Check minibar restock', done: false, assignee: 'F1', kind: 'cleaning' }] },
   { id: 'RES-10484', guest: 'G3', listing: 'L2', in: '2026-08-22', out: '2026-08-27', channel: 'Airbnb', status: 'confirmed', paid: 590, paidStatus: 'Paid', request: 'Early arrival at 2pm if possible.', tasks: [{ t: 'Arrival guide', done: true }, { t: 'Key handoff', done: true }] },
@@ -112,6 +139,7 @@ export const NAV_CONFIG = {
       { view: 'agent-notices', icon: 'msg', text: 'Notices' },
       { view: 'agent-field-replies', icon: 'msg', text: 'On-site replies' },
       { view: 'agent-owner-hub', icon: 'user', text: 'Owner Hub' },
+      { view: 'agent-field-team', icon: 'user', text: 'Field team' },
     ] },
     { label: 'Manage', items: [
       { view: 'listing-import', icon: 'layers', text: 'Import listings' },
@@ -122,7 +150,7 @@ export const NAV_CONFIG = {
     { label: 'Automate', items: [{ view: 'stub', icon: 'zap', text: 'Automations' }] },
     { label: 'System', items: [
       { view: 'notif-settings', icon: 'gear', text: 'Notifications' },
-      { view: 'stub', icon: 'gear', text: 'Settings' },
+      { view: 'agent-settings', icon: 'gear', text: 'Settings' },
     ] },
   ],
   owner: [
@@ -140,6 +168,9 @@ export const NAV_CONFIG = {
       { view: 'owner-notices', icon: 'msg', text: 'Notices' },
       { view: 'owner-job-updates', icon: 'check', text: 'Job updates' },
       { view: 'owner-agent-hub', icon: 'user', text: 'Agent Hub' },
+      { view: 'owner-agent-directory', icon: 'layers', text: 'Agent directory' },
+      { view: 'owner-field-team', icon: 'user', text: 'Field team' },
+      { view: 'owner-holds', icon: 'cal', text: 'Hold requests' },
     ] },
     { label: 'Tools', items: [
       { view: 'listing-import', icon: 'layers', text: 'Import listings' },
@@ -175,3 +206,42 @@ export const SEARCH_LABEL = {
 };
 
 export const BRAND_TAG = { agent: 'Operator', owner: 'Owner Portal', client: 'Guest', field: 'On-site team' };
+
+// ——— Seed data, shifted so the demo is always relative to today ———
+export const FIELD_MESSAGES_SEED = RAW_FIELD_MESSAGES_SEED.map((message) => ({
+  ...message,
+  at: shiftSeedDate(message.at),
+}));
+
+export const MAINTENANCE_BLOCKS_SEED = RAW_MAINTENANCE_BLOCKS_SEED.map((block) => ({
+  ...block,
+  in: shiftSeedDate(block.in),
+  out: shiftSeedDate(block.out),
+  createdAt: shiftSeedDate(block.createdAt),
+}));
+
+export const NOTICES = RAW_NOTICES.map((notice) => ({
+  fromRole: 'owner',
+  requestType: 'general',
+  status: 'seen',
+  readByAgent: true,
+  replies: [],
+  ...notice,
+  date: shiftSeedDate(notice.date),
+  createdAt: `${shiftSeedDate(notice.date)}T09:00:00.000Z`,
+}));
+
+export const RESERVATIONS = RAW_RESERVATIONS.map((reservation) => ({
+  ...reservation,
+  in: shiftSeedDate(reservation.in),
+  out: shiftSeedDate(reservation.out),
+  tasks: reservation.tasks.map((task) => (task.dueDate ? { ...task, dueDate: shiftSeedDate(task.dueDate) } : task)),
+}));
+
+/** Original (un-shifted) seeded records, used to roll an already-saved demo forward (see state/demoSeed.js). */
+export const SEED_RAW = {
+  reservations: RAW_RESERVATIONS,
+  maintenanceBlocks: RAW_MAINTENANCE_BLOCKS_SEED,
+  notices: RAW_NOTICES,
+  fieldMessages: RAW_FIELD_MESSAGES_SEED,
+};

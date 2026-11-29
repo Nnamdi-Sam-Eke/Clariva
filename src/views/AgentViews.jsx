@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import Icon from '../components/Icon';
+import PropertyPhoto from '../components/PropertyPhoto';
+import { AgentNoticesView } from './NoticeViews';
+import { AgentOwnerHubView } from './ConnectionViews';
+import ProfileAvatar from '../components/ProfileAvatar';
+import CatalogueShareButton from '../components/CatalogueShareButton';
 
 export function ReservationsView({ context, canDecide = true }) {
   const {
@@ -103,22 +108,23 @@ export function ReservationsView({ context, canDecide = true }) {
 
 export function ListingsView({ context }) {
   const { AGENTS, CAL_START, GUESTS, INBOX_THREADS, RESERVATIONS, activeThreadGuest, agentById, agentListings, agentOwners, currentAgent, currentGuestClient, currentOwner, currentRole, dayIndex, fmtDate, go, guestById, listingById, listings, notices, openGuest, openGuestThread, openListing, openListingEditor, openReservation, ownerAgents, ownerById, ownerLabel, ownerListings, ownerReservations, receivedNoticesForAgent, sendOwnerNotice, setActiveThreadGuest } = context;
-  
+  const { shareCatalogue, canShareCatalogue } = context;
 
     return (
       <div className="view active">
         <div className="page-head">
           <div><h1 className="page-title">Listings</h1><div className="page-sub">The catalogue of homes and apartments your team manages.</div></div>
+          <CatalogueShareButton createLink={shareCatalogue} disabled={!canShareCatalogue} listings={listings} />
         </div>
         <div className="listing-grid">
-          {listings.map((l) => {
+          {(context.agentVisibleListings || listings).map((l) => {
             const count = RESERVATIONS.filter((r) => r.listing === l.id).length;
             return (
               <div key={l.id} className="card listing-card">
-                <button className="listing-photo" type="button" aria-label={`View listing ${l.name}`} onClick={() => openListing(l.id)} style={{ cursor: 'pointer' }}><Icon name="home2" /></button>
+                <button className="listing-photo photo-card" type="button" aria-label={`View listing ${l.name}`} onClick={() => openListing(l.id)} style={{ cursor: 'pointer' }}><PropertyPhoto listing={l} /></button>
                 <div className="listing-body">
                   <button className="chip-link" type="button" onClick={() => openListing(l.id)} style={{ fontSize: '14.5px', fontWeight: 600, marginBottom: '2px' }}>{l.name}</button>
-                  <div className="listing-meta">{l.type} · posted by {ownerLabel(l)} · ${l.rate}/night</div>
+                  <div className="listing-meta">{l.type} · posted by {ownerLabel(l)} · ${l.rate}/night{l.agentId !== currentAgent ? <> · <span className="needs-agent-tag" style={{ background: 'var(--paper)', color: 'var(--ink-faint)' }}>{l.agentId ? `Managed by ${agentById(l.agentId)?.name || 'another agent'}` : 'No agent yet'} · view only</span></> : null}</div>
                   <div className="listing-stats">
                     <span>Occupancy <b>{l.occ}</b></span>
                     {(!l.ownerId && l.agentId === currentAgent) ? (
@@ -286,75 +292,30 @@ export function TasksView({ context }) {
   );
 }
 
-export function AgentNoticesView({ context }) {
-  const { AGENTS, CAL_START, GUESTS, INBOX_THREADS, RESERVATIONS, activeThreadGuest, agentById, agentListings, agentOwners, currentAgent, currentGuestClient, currentOwner, currentRole, dayIndex, fmtDate, go, guestById, listingById, listings, notices, openGuest, openGuestThread, openListing, openListingEditor, openReservation, ownerAgents, ownerById, ownerLabel, ownerListings, ownerReservations, receivedNoticesForAgent, sendOwnerNotice, setActiveThreadGuest } = context;
-  
-
-    const received = [...receivedNoticesForAgent].sort((a, b) => b.date.localeCompare(a.date));
-    return (
-      <div className="view active">
-        <div className="page-head"><div><h1 className="page-title">Notices</h1><div className="page-sub">Important messages and requests from owners of homes you manage.</div></div></div>
-        <div className="card">
-          {received.length ? received.map((n) => (
-            <div className="property-readonly" key={n.id} style={{ alignItems: 'flex-start' }}>
-              <div>
-                <div style={{ fontWeight: 600, fontSize: '13px' }}>
-                  {ownerById(n.ownerId)?.name}
-                  {n.agentId === 'all' ? ' · to all agents' : ''}
-                  {n.requestType && n.requestType !== 'general' ? ` · ${n.requestType.replace('_', ' ')}` : ''}
-                </div>
-                <div style={{ fontSize: '13px', marginTop: '3px' }}>{n.text}</div>
-              </div>
-              <div className="readonly-note">{fmtDate(n.date)}</div>
-            </div>
-          )) : <div style={{ padding: '20px', textAlign: 'center', color: 'var(--ink-faint)' }}>No notices yet.</div>}
-        </div>
-      </div>
-    );
-  
-}
-
-export function AgentOwnerHubView({ context }) {
-  const { agentListings, agentOwners } = context;
-  return (
-      <div className="view active">
-        <div className="page-head"><div><h1 className="page-title">Owner Hub</h1><div className="page-sub">See the owners of the properties you manage and which homes belong to each.</div></div></div>
-        <div className="card">
-          {agentOwners.length === 0 && (
-            <div className="readonly-note" style={{ padding: 20, textAlign: 'center' }}>
-              No owners are currently linked to your listings.
-            </div>
-          )}
-          {agentOwners.map((o) => {
-            const managed = agentListings.filter((l) => l.ownerId === o.id).map((l) => l.name).join(', ');
-            return (
-              <div className="property-readonly" key={o.id}>
-                <div><div style={{ fontWeight: 600, fontSize: '13.5px' }}>{o.name}</div><div className="readonly-note">You manage {managed}</div></div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-    );
-}
-
 export function InboxView({ context }) {
-  const { AGENTS, CAL_START, GUESTS, INBOX_THREADS, RESERVATIONS, activeThreadGuest, agentById, agentListings, agentOwners, currentAgent, currentGuestClient, currentOwner, currentRole, dayIndex, fmtDate, go, guestById, listingById, listings, notices, openGuest, openGuestThread, openListing, openListingEditor, openReservation, ownerAgents, ownerById, ownerLabel, ownerListings, ownerReservations, receivedNoticesForAgent, sendOwnerNotice, setActiveThreadGuest, conversations, sendMessage, openThread, conversationSyncError, conversationSyncing, chatSyncMode } = context;
-  const guestId = context.activeThreadGuest;
+  const { conversationThreads = [], activeThreadGuest, guestById, setActiveThreadGuest, conversations, sendMessage, openThread, conversationSyncError, conversationSyncing, chatSyncMode } = context;
+  const guestId = activeThreadGuest;
   const replyInput = useRef(null);
 
-    const activeConversation = conversations.find((conversation) => conversation.guest === guestId);
-    const selectedGuest = guestById(guestId) || {
-      id: guestId,
+    const activeConversation = conversations.find((conversation) => (
+      conversation.id === guestId || conversation.guest === guestId
+    ));
+    const selectedGuest = guestById(activeConversation?.guest || guestId) || {
+      id: activeConversation?.guest || guestId,
       name: activeConversation?.guestName || 'Guest',
       vip: false,
     };
     const messages = activeConversation?.messages || [];
+    const threads = conversationThreads;
     const handleSubmit = async (event) => {
       event.preventDefault();
       const form = event.currentTarget;
       const message = new FormData(form).get('message');
-      if (await sendMessage(guestId, String(message || ''))) form.reset();
+      if (await sendMessage(activeConversation.guest, String(message || ''), {
+        conversationId: activeConversation.id,
+        listingId: activeConversation.listingId,
+        agentId: activeConversation.agentId,
+      })) form.reset();
     };
 
     return (
@@ -363,26 +324,29 @@ export function InboxView({ context }) {
         {conversationSyncError && <div className="card" role="alert" style={{ marginBottom: 12, color: 'var(--danger, #b42318)' }}>{conversationSyncError}</div>}
         <div className="inbox-layout">
           <div className="thread-list" id="thread-list">
-            {INBOX_THREADS.length === 0 && <div className="thread-preview">{conversationSyncing ? 'Loading conversations…' : 'No conversations yet.'}</div>}
-            {INBOX_THREADS.map((t) => {
+            {threads.length === 0 && <div className="thread-preview">{conversationSyncing ? 'Loading conversations…' : 'No conversations yet.'}</div>}
+            {threads.map((t) => {
               const g = guestById(t.guest) || { name: t.guestName || 'Guest', vip: false };
+              const threadId = t.id || t.guest;
               return (
-                <button key={t.guest} className={`thread-item ${t.guest === guestId ? 'active' : ''}`} type="button" aria-current={t.guest === guestId ? 'true' : undefined} onClick={() => openThread(t.guest)}>
-                  <div className="thread-top"><span>{g.name}{g.vip ? ' · VIP' : ''}</span><span className="time">{t.time}</span></div>
+                <button key={threadId} className={`thread-item ${threadId === guestId || t.guest === guestId ? 'active' : ''}`} type="button" aria-current={threadId === guestId || t.guest === guestId ? 'true' : undefined} onClick={() => openThread(threadId)}>
+                  <div className="agent-contact-row"><ProfileAvatar person={g} /><span className="agent-contact-copy"><b>{g.name}{g.vip ? ' · VIP' : ''}</b><small>{t.listingId ? `Listing ${t.listingId}` : 'Guest conversation'}</small></span><span className="time">{t.time}</span></div>
                   <div className="thread-preview">{t.last}</div>
                   {t.unread > 0 && <span className="unread-badge">{t.unread}</span>}
                 </button>
               );
             })}
           </div>
-          <div className="thread-view" id="thread-view">
+          {activeConversation ? <div className="thread-view" id="thread-view">
             <div className="thread-header">
               {guestById(selectedGuest.id)
                 ? <button className="chip-link" type="button" style={{ fontSize: '14px' }} onClick={() => openGuest(selectedGuest.id)}><Icon name="link" />{selectedGuest.name}</button>
                 : <span style={{ fontSize: '14px', fontWeight: 600 }}>{selectedGuest.name}</span>}
               {selectedGuest.vip && <span className="pill pill-vip">VIP</span>}
               <span style={{ marginLeft: 'auto' }} className="sync-pill"><span className="sync-dot" />{chatSyncMode === 'live' ? 'Live sync' : 'Demo · this device'}</span>
+              <button type="button" className="chat-close-button" aria-label={`Close chat with ${selectedGuest.name}`} onClick={() => setActiveThreadGuest('')}>×</button>
             </div>
+            {activeConversation.listingId && <div className="chat-property-context">About {activeConversation.listingId}</div>}
             <div className="thread-messages" aria-live="polite">
               {messages.length === 0 && <div className="thread-preview">{conversationSyncing ? 'Loading messages…' : 'No messages in this conversation yet.'}</div>}
               {messages.map((message) => (
@@ -404,7 +368,15 @@ export function InboxView({ context }) {
               >✨ Suggest reply</button>
               <button className="btn btn-primary" type="submit">Send</button>
             </form>
-          </div>
+          </div> : <div className="thread-view client-chat-empty" id="thread-view">
+            <div className="thread-preview">Your chats are closed. Choose a guest to reopen a conversation.</div>
+            {threads.length > 0 && <div className="client-contact-dock">
+              {threads.map((thread) => {
+                const person = guestById(thread.guest) || { id: thread.guest, name: thread.guestName || 'Guest' };
+                return <button key={thread.id || thread.guest} type="button" className="client-contact-chip" aria-label={`Open chat with ${person.name}`} onClick={() => openThread(thread.id || thread.guest)}><ProfileAvatar person={person} /><span>{person.name}</span></button>;
+              })}
+            </div>}
+          </div>}
         </div>
       </div>
     );
@@ -563,6 +535,9 @@ export function AgentFieldRepliesView({ context }) {
   );
 }
 
+import FieldTeamView from './FieldTeamView';
+import AgentSettingsView from './AgentSettingsView';
+
 export default function AgentViews({ view, context }) {
   switch (view) {
     case 'reservations': return <ReservationsView context={context} />;
@@ -571,6 +546,8 @@ export default function AgentViews({ view, context }) {
     case 'tasks': return <TasksView context={context} />;
     case 'agent-notices': return <AgentNoticesView context={context} />;
     case 'agent-field-replies': return <AgentFieldRepliesView context={context} />;
+    case 'agent-settings': return <AgentSettingsView context={context} />;
+    case 'agent-field-team': return <FieldTeamView context={context} />;
     case 'agent-owner-hub': return <AgentOwnerHubView context={context} />;
     case 'inbox': return <InboxView context={context} />;
     default: return null;

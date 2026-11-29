@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { deleteApp, initializeApp } from 'firebase/app';
-import { createUserWithEmailAndPassword, getAuth, connectAuthEmulator, signOut } from 'firebase/auth';
+import { createUserWithEmailAndPassword, getAuth, connectAuthEmulator, signInWithEmailAndPassword, signOut } from 'firebase/auth';
 import { connectFirestoreEmulator, doc, getFirestore, setDoc } from 'firebase/firestore';
 import { connectFunctionsEmulator, getFunctions, httpsCallable } from 'firebase/functions';
 
@@ -21,11 +21,12 @@ connectFirestoreEmulator(db, '127.0.0.1', 8080);
 connectFunctionsEmulator(functions, '127.0.0.1', 5001);
 
 let client;
+let agentCredential;
 let listingId;
 
 beforeAll(async () => {
   const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const agentCredential = await createUserWithEmailAndPassword(auth, `agent-${suffix}@example.test`, 'Test-pass-123');
+  agentCredential = await createUserWithEmailAndPassword(auth, `agent-${suffix}@example.test`, 'Test-pass-123');
   await setDoc(doc(db, 'users', agentCredential.user.uid), {
     role: 'agent',
     agentProfileId: agentCredential.user.uid,
@@ -40,6 +41,15 @@ beforeAll(async () => {
     published: true,
     photos: [],
     bookingRevision: 0,
+  });
+  await setDoc(doc(db, 'listings', `${listingId}-unpublished`), {
+    agentId: agentCredential.user.uid,
+    ownerId: '',
+    name: 'Unpublished listing',
+    type: 'Apartment',
+    rate: 100,
+    published: false,
+    photos: [],
   });
   await signOut(auth);
 
@@ -89,5 +99,27 @@ describe('transactional booking function', () => {
       status: 'pending',
     });
     await expect(directWrite).rejects.toBeTruthy();
+  });
+
+  it('creates a reusable public catalogue link with only published listing details', async () => {
+    await signOut(auth);
+    await signInWithEmailAndPassword(auth, agentCredential.user.email, 'Test-pass-123');
+    const createCatalogue = httpsCallable(functions, 'createSharedCatalogue');
+    const first = await createCatalogue();
+    const second = await createCatalogue();
+    expect(first.data.token).toBe(second.data.token);
+
+    await signOut(auth);
+    const fetchCatalogue = httpsCallable(functions, 'getSharedCatalogue');
+    const response = await fetchCatalogue({ token: first.data.token });
+    expect(response.data.listings).toHaveLength(1);
+    expect(response.data.listings[0]).toMatchObject({
+      id: listingId,
+      name: 'Transaction test listing',
+      type: 'Apartment',
+      rate: 100,
+    });
+    expect(response.data.listings[0]).not.toHaveProperty('agentId');
+    await expect(fetchCatalogue({ token: 'not-a-real-catalogue-token' })).rejects.toBeTruthy();
   });
 });

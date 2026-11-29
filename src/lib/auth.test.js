@@ -66,6 +66,22 @@ describe('auth helpers', () => {
     expect(result.profile.role).toBe('owner');
   });
 
+  it('links field accounts to their profile ID for task assignments', async () => {
+    const user = { uid: 'field-uid', email: 'field@test.com' };
+    mockCreateUser.mockResolvedValue({ user });
+    mockUpdateProfile.mockResolvedValue(undefined);
+    mockUpsertUserProfile.mockResolvedValue(undefined);
+    mockGetUserProfile.mockResolvedValue({ id: 'field-uid', role: 'field', fieldProfileId: 'field-uid' });
+
+    const { signUp } = await import('./auth');
+    await signUp({ email: 'field@test.com', password: 'secret12', name: 'Field Staff', role: 'field' });
+
+    expect(mockUpsertUserProfile).toHaveBeenCalledWith(
+      'field-uid',
+      expect.objectContaining({ role: 'field', fieldProfileId: 'field-uid' }),
+    );
+  });
+
   it('signIn loads existing profile', async () => {
     const user = { uid: 'u2', email: 'agent@test.com', displayName: 'Sam' };
     mockSignIn.mockResolvedValue({ user });

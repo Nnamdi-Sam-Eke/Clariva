@@ -25,6 +25,18 @@
  * fieldTasks/{id}
  *   { listingId, assigneeId, title, done, kind, accessCode?, due? }
  *
+ * ownerTasks/{id}
+ *   { ownerUid, ownerId, listingId?, listingName?, title, assigneeId?,
+ *     assigneeUid?, assigneeName?, dueDate?, status, done, createdAt, updatedAt }
+ *
+ * taskNotifications/{id}
+ *   { taskId, recipientUid, title, body, read, createdAt }
+ *
+ * ownerOnsiteThreads/{id}
+ *   { ownerUid, ownerId, fieldUid, fieldId, listingId, listingName,
+ *     ownerName, fieldName, messages[], unreadOwner, unreadField,
+ *     createdAt, updatedAt }
+ *
  * maintenanceBlocks/{id}
  *   { listingId, in, out, reason, actorRole, actorId, createdAt }
  *
@@ -39,6 +51,9 @@ export const COLLECTIONS = {
   notices: 'notices',
   conversations: 'conversations',
   fieldTasks: 'fieldTasks',
+  ownerTasks: 'ownerTasks',
+  taskNotifications: 'taskNotifications',
+  ownerOnsiteThreads: 'ownerOnsiteThreads',
   maintenanceBlocks: 'maintenanceBlocks',
   subagents: 'subagents',
 };

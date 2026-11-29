@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react';
 import { optimizeImage } from '../lib/images';
+import AgentReviews from '../components/AgentReviews';
+import { summarizeReviews } from '../lib/agentReviews';
+import { readProfessionalFields } from '../lib/agentSettings';
 
 function initials(name = '') {
   return name
@@ -27,6 +30,10 @@ export default function ProfileView({ context }) {
     openListingEditor,
     saveProfile,
     updateProfileListings,
+    currentOwner,
+    saveOwnerAgentReview,
+    deleteOwnerAgentReview,
+    replyToAgentReview,
   } = context;
   const [isEditing, setIsEditing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -34,6 +41,11 @@ export default function ProfileView({ context }) {
   const [bioDraft, setBioDraft] = useState('');
   const [locationDraft, setLocationDraft] = useState('');
   const [photoDraft, setPhotoDraft] = useState('');
+  const [headlineDraft, setHeadlineDraft] = useState('');
+  const [areasDraft, setAreasDraft] = useState('');
+  const [languagesDraft, setLanguagesDraft] = useState('');
+  const [yearsDraft, setYearsDraft] = useState('');
+  const [formError, setFormError] = useState('');
   const [photoError, setPhotoError] = useState('');
 
   useEffect(() => {
@@ -41,6 +53,11 @@ export default function ProfileView({ context }) {
     setBioDraft(profilePage?.person?.bio || '');
     setLocationDraft(profilePage?.person?.location || profilePage?.person?.city || '');
     setPhotoDraft(profilePage?.person?.photoURL || '');
+    setHeadlineDraft(profilePage?.person?.headline || '');
+    setAreasDraft(profilePage?.person?.serviceAreas || '');
+    setLanguagesDraft(profilePage?.person?.languages || '');
+    setYearsDraft(Number.isInteger(profilePage?.person?.yearsExperience) ? String(profilePage.person.yearsExperience) : '');
+    setFormError('');
     setIsEditing(false);
   }, [profilePage?.person, profilePage?.role]);
 
@@ -65,6 +82,7 @@ export default function ProfileView({ context }) {
     isOwnProfile,
   } = profilePage;
   const isHost = role === 'agent' || role === 'owner';
+  const ownerSummary = summarizeReviews(profilePage.agentReviews || [], profilePage.id);
   const name = person.name || 'Clariva member';
   const listingIds = new Set(listings.map((listing) => listing.id));
   const listingReviews = reviews.filter((review) => listingIds.has(review.listing));
@@ -100,6 +118,13 @@ export default function ProfileView({ context }) {
 
   const handleProfileSave = async (event) => {
     event.preventDefault();
+    const pro = role === 'agent'
+      ? readProfessionalFields({
+        headline: headlineDraft, serviceAreas: areasDraft, languages: languagesDraft, yearsExperience: yearsDraft,
+      })
+      : { value: {} };
+    if (pro.error) { setFormError(pro.error); return; }
+    setFormError('');
     setIsSaving(true);
     try {
       const saved = await saveProfile(role, profilePage.id, {
@@ -107,6 +132,7 @@ export default function ProfileView({ context }) {
         bio: bioDraft.trim(),
         location: locationDraft.trim(),
         photoURL: photoDraft,
+        ...pro.value,
       });
       if (saved) setIsEditing(false);
     } finally {
@@ -133,6 +159,7 @@ export default function ProfileView({ context }) {
             <div className="profile-kicker">{isHost ? 'Clariva host' : 'Clariva profile'}</div>
             <h1 className="profile-name">{name}</h1>
             <div className="profile-role">{roleLabel}{location ? ` · ${location}` : ''}</div>
+            {role === 'agent' && person.headline && <div className="profile-headline">{person.headline}</div>}
           </div>
         </div>
         {isHost ? (
@@ -140,6 +167,8 @@ export default function ProfileView({ context }) {
             {averageRating
               ? <div className="profile-trust-stat"><b>★ {averageRating}</b><span>{listingReviews.length} guest review{listingReviews.length === 1 ? '' : 's'}</span></div>
               : <div className="profile-trust-stat"><b>Trusted host</b><span>Welcoming guests on Clariva</span></div>}
+            {role === 'agent' && ownerSummary.count > 0 && <div className="profile-trust-stat"><b>★ {ownerSummary.average}</b><span>{ownerSummary.count} owner review{ownerSummary.count === 1 ? '' : 's'}</span></div>}
+            {role === 'agent' && Number.isInteger(person.yearsExperience) && <div className="profile-trust-stat"><b>{person.yearsExperience} yr{person.yearsExperience === 1 ? '' : 's'}</b><span>experience</span></div>}
             <div className="profile-trust-stat"><b>{listings.length}</b><span>listed stay{listings.length === 1 ? '' : 's'}</span></div>
             {since && <div className="profile-trust-stat"><b>Since {since}</b><span>On Clariva</span></div>}
           </div>
@@ -170,6 +199,26 @@ export default function ProfileView({ context }) {
                 Location
                 <input value={locationDraft} onChange={(event) => setLocationDraft(event.target.value)} maxLength={120} />
               </label>
+              {role === 'agent' && (
+                <>
+                  <label className="profile-edit-wide">
+                    Headline
+                    <input value={headlineDraft} onChange={(event) => setHeadlineDraft(event.target.value)} maxLength={100} placeholder="e.g. Short-let specialist in Lekki and Victoria Island" />
+                  </label>
+                  <label>
+                    Areas you cover
+                    <input value={areasDraft} onChange={(event) => setAreasDraft(event.target.value)} maxLength={200} placeholder="Lekki, Ikoyi, Victoria Island" />
+                  </label>
+                  <label>
+                    Languages
+                    <input value={languagesDraft} onChange={(event) => setLanguagesDraft(event.target.value)} maxLength={100} placeholder="English, Yoruba" />
+                  </label>
+                  <label>
+                    Years of experience
+                    <input type="number" min="0" max="60" value={yearsDraft} onChange={(event) => setYearsDraft(event.target.value)} />
+                  </label>
+                </>
+              )}
               <label className="profile-edit-wide">
                 About
                 <textarea value={bioDraft} onChange={(event) => setBioDraft(event.target.value)} rows={4} maxLength={1000} placeholder="Share a little about yourself." />
@@ -179,6 +228,7 @@ export default function ProfileView({ context }) {
                 <input type="file" accept="image/jpeg,image/png,image/webp" onChange={handlePhotoChange} />
                 {photoError && <span className="profile-photo-error" role="alert">{photoError}</span>}
               </label>
+              {formError && <div className="booking-error profile-edit-wide" role="alert">{formError}</div>}
               <div className="profile-edit-actions profile-edit-wide">
                 {photoDraft && <button className="btn btn-ghost" type="button" onClick={() => { setPhotoDraft(''); setPhotoError(''); }}>Remove photo</button>}
                 <button className="btn btn-ghost" type="button" onClick={() => setIsEditing(false)}>Cancel</button>
@@ -201,6 +251,30 @@ export default function ProfileView({ context }) {
               : `${name} is a Clariva guest.`)}
         </div>
       </section>
+
+      {role === 'agent' && (person.serviceAreas || person.languages) && (
+        <section className="profile-about">
+          <div className="profile-section-title"><h2>At a glance</h2></div>
+          <dl className="profile-glance">
+            {person.serviceAreas && <div><dt>Areas covered</dt><dd>{person.serviceAreas}</dd></div>}
+            {person.languages && <div><dt>Languages</dt><dd>{person.languages}</dd></div>}
+          </dl>
+        </section>
+      )}
+
+      {role === 'agent' && (
+        <AgentReviews
+          agentName={name}
+          reviews={profilePage.agentReviews || []}
+          summary={ownerSummary}
+          canReview={Boolean(profilePage.canReviewAgent)}
+          isOwnProfile={Boolean(isOwnProfile)}
+          myOwnerId={currentRole === 'owner' ? currentOwner : null}
+          onSave={(values) => saveOwnerAgentReview(profilePage.id, values)}
+          onDelete={deleteOwnerAgentReview}
+          onReply={replyToAgentReview}
+        />
+      )}
 
       {isHost ? (
         <section className="profile-listings">

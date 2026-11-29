@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import App from './App';
-import { CAL_DAYS, CAL_START, LISTINGS, RESERVATIONS } from './data';
+import { LISTINGS, RESERVATIONS } from './data';
 
 function toISODate(date) {
   const year = date.getFullYear();
@@ -32,8 +32,9 @@ function monthName(date) {
 }
 
 function calendarPagesTo(date) {
-  const relativeDays = Math.floor((date.getTime() - CAL_START.getTime()) / (24 * 60 * 60 * 1000));
-  return Math.max(0, Math.floor(relativeDays / CAL_DAYS));
+  // The calendar is a month view that opens on today's month.
+  const now = new Date();
+  return Math.max(0, (date.getFullYear() - now.getFullYear()) * 12 + (date.getMonth() - now.getMonth()));
 }
 
 async function openBookingForm(user) {
@@ -104,6 +105,7 @@ describe('Clariva app workflows', () => {
         guestCount: 2,
         request: 'Late arrival',
       });
+
     });
 
     app.unmount();
@@ -127,7 +129,7 @@ describe('Clariva app workflows', () => {
 
     await user.click(screen.getByRole('button', { name: 'Calendar' }));
     for (let index = 0; index < calendarPagesTo(checkIn); index += 1) {
-      await user.click(await screen.findByRole('button', { name: 'Next 28 days' }));
+      await user.click(await screen.findByRole('button', { name: 'Next month' }));
     }
     const shortDate = (date) => date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
     expect(await screen.findByRole('button', {
@@ -145,6 +147,37 @@ describe('Clariva app workflows', () => {
     const reservationDialog = await screen.findByRole('dialog', { name: `Reservation ${matchedId}` });
     expect(within(reservationDialog).getByText('2 guests')).toBeTruthy();
   }, 15000);
+
+  it('lets a guest message a listing agent and close or reopen the chat', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole('button', { name: 'Client', exact: true }));
+    await user.click(screen.getByRole('button', { name: 'Explore Stays' }));
+    await user.click(await screen.findByRole('button', { name: 'Villa Lagos', exact: true }));
+
+    const listingDialog = await screen.findByRole('dialog', { name: 'Villa Lagos' });
+    const listingButtons = within(listingDialog).getAllByRole('button');
+    const bookIndex = listingButtons.findIndex((button) => button.textContent === 'Book now');
+    expect(listingButtons[bookIndex + 1].textContent).toBe('Message agent');
+    await user.click(listingButtons[bookIndex + 1]);
+    expect(await screen.findByRole('heading', { name: 'Messages' })).toBeTruthy();
+
+    await user.type(screen.getByRole('textbox', { name: 'Write a message' }), 'Question about Villa Lagos');
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    expect(await screen.findAllByText('Question about Villa Lagos')).toHaveLength(2);
+    expect(screen.getByText('About Villa Lagos')).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: 'Close chat with Sam Adeyemi' }));
+    const reopen = await screen.findByRole('button', { name: 'Open chat with Sam Adeyemi' });
+    await user.click(reopen);
+    expect(screen.getAllByText('Question about Villa Lagos').length).toBeGreaterThan(0);
+
+    await user.click(screen.getByRole('button', { name: 'Agent', exact: true }));
+    await user.click(screen.getByRole('button', { name: /Inbox/ }));
+    expect((await screen.findAllByText('Question about Villa Lagos')).length).toBeGreaterThan(0);
+    await user.click(screen.getByRole('button', { name: 'Close chat with Sarah Johnson' }));
+    expect(await screen.findByRole('button', { name: 'Open chat with Sarah Johnson' })).toBeTruthy();
+  });
 
   it('lets a listing owner hold offline dates and hides the booking identity from clients', async () => {
     const { checkIn, checkOut } = getFutureStay();
@@ -183,7 +216,7 @@ describe('Clariva app workflows', () => {
     await user.click(screen.getByRole('button', { name: 'Agent', exact: true }));
     await user.click(screen.getByRole('button', { name: 'Calendar' }));
     for (let index = 0; index < calendarPagesTo(checkIn); index += 1) {
-      await user.click(await screen.findByRole('button', { name: 'Next 28 days' }, { timeout: 10000 }));
+      await user.click(await screen.findByRole('button', { name: 'Next month' }, { timeout: 10000 }));
     }
     const agentHold = screen.getByRole('button', { name: new RegExp(`Offline hold · Adaeze Nwosu, Villa Lagos,`) });
     expect(agentHold).toBeTruthy();
@@ -197,6 +230,7 @@ describe('Clariva app workflows', () => {
     await user.click(screen.getByRole('button', { name: 'Explore Stays' }));
     await user.click(screen.getByRole('button', { name: 'Villa Lagos', exact: true }));
     const clientListing = await screen.findByRole('dialog', { name: 'Villa Lagos' });
+    expect(within(clientListing).queryByText(/Posted by|Adaeze Nwosu|managed by Sam Adeyemi/i)).toBeNull();
     await user.click(within(clientListing).getByRole('button', { name: 'Book now' }));
     await openBookingMonth(user, monthName(checkIn));
     const dayName = checkIn.toLocaleDateString('en-US', {
@@ -268,10 +302,11 @@ describe('Clariva app workflows', () => {
     await user.click(screen.getByRole('button', { name: 'My Stays' }));
     const upcomingStay = within(screen.getByText('RES-22301').closest('article'));
     await user.click(upcomingStay.getByText('Guest guide'));
-    expect(screen.getByText('Clariva Guest')).toBeTruthy();
-    expect(screen.getByText('poolside-secret')).toBeTruthy();
-    expect(screen.getByText('Collect keys from the lockbox.')).toBeTruthy();
-    fireEvent.change(screen.getByRole('combobox', { name: 'Select client account' }), { target: { value: 'G2' } });
+    expect(upcomingStay.getByText('Clariva Guest')).toBeTruthy();
+    expect(upcomingStay.getByText('poolside-secret')).toBeTruthy();
+    expect(upcomingStay.getByText('Collect keys from the lockbox.')).toBeTruthy();
+    // G3 has no stay at this listing, so the guide (and its Wi-Fi password) must stay hidden.
+    fireEvent.change(screen.getByRole('combobox', { name: 'Select client account' }), { target: { value: 'G3' } });
     expect(screen.queryByText('poolside-secret')).toBeNull();
     fireEvent.change(screen.getByRole('combobox', { name: 'Select client account' }), { target: { value: 'G1' } });
 
@@ -307,7 +342,7 @@ describe('Clariva app workflows', () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(screen.getByRole('button', { name: 'Calendar' }));
-    expect(await screen.findByRole('button', { name: /Sarah Johnson, Villa Lagos/ })).toBeTruthy();
+    expect((await screen.findAllByRole('button', { name: /Sarah Johnson, Villa Lagos/ })).length).toBeGreaterThan(0);
     fireEvent.change(screen.getByLabelText('Filter calendar by property'), { target: { value: 'L3' } });
     fireEvent.change(screen.getByLabelText('Filter calendar by reservation status'), { target: { value: 'pending' } });
     expect(screen.getByRole('button', { name: /Tom Becker, Beach House/ })).toBeTruthy();
@@ -972,7 +1007,7 @@ describe('Clariva app workflows', () => {
     expect(JSON.parse(window.localStorage.getItem('clariva.field-messages.v1'))).toEqual(fieldMessagesBefore);
     expect(screen.getByText(/does not change a booking or calendar, or create a task/i)).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Agent', exact: true }));
-    await user.click(screen.getByRole('button', { name: 'Notices' }));
+    await user.click(screen.getByRole('button', { name: /^Notices/ }));
     expect(await screen.findByText('Maintenance update')).toBeTruthy();
   });
 
@@ -1063,18 +1098,19 @@ describe('Clariva app workflows', () => {
     });
   });
 
-  it('keeps owner tasks as a personal tracker and does not dispatch them to on-site chat', async () => {
+  it('creates, assigns, edits, completes, and notifies shared owner tasks', async () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(screen.getByRole('button', { name: 'Owner', exact: true }));
+
+    expect(await screen.findByRole('button', { name: /open task/i })).toBeTruthy();
+    expect(screen.queryByLabelText('Task title')).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Tasks' }));
 
-    expect(await screen.findByText(/personal list of property work/i)).toBeTruthy();
-    expect(screen.getByText(/saved in this browser and is not shared with your team or synced across devices/i)).toBeTruthy();
-    const messagesBefore = JSON.parse(window.localStorage.getItem('clariva.field-messages.v1'));
-    await user.type(screen.getByPlaceholderText('Task title'), 'Check the water pump');
+    expect(await screen.findByText(/Demo tasks are stored in this browser/i)).toBeTruthy();
+    await user.type(screen.getByLabelText('Task title'), 'Check the water pump');
     await user.selectOptions(screen.getByRole('combobox', { name: 'Task property' }), 'L1');
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Tracked responsible person' }), 'F1');
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Assign to on-site staff' }), 'F1');
     await user.click(screen.getByRole('button', { name: '+ Add task' }));
 
     await waitFor(() => {
@@ -1082,40 +1118,79 @@ describe('Clariva app workflows', () => {
         title: 'Check the water pump',
         listingId: 'L1',
         assigneeId: 'F1',
+        assigneeName: 'Bisi Okonkwo',
         status: 'open',
       });
     });
-    expect(JSON.parse(window.localStorage.getItem('clariva.field-messages.v1'))).toEqual(messagesBefore);
-    expect(screen.queryByText('Check the water pump')).toBeTruthy();
+    expect(screen.getByText('Bisi Okonkwo · Lead Cleaner')).toBeTruthy();
+    expect(JSON.parse(window.localStorage.getItem('clariva.field-messages.v1'))).toEqual(
+      expect.not.arrayContaining([expect.objectContaining({ text: 'Check the water pump' })]),
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+    await user.clear(screen.getByLabelText('Task title'));
+    await user.type(screen.getByLabelText('Task title'), 'Inspect the water pump');
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
+    expect(await screen.findByText('Inspect the water pump')).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: 'On-site', exact: true }));
+    expect(await screen.findByText('Owner-assigned tasks')).toBeTruthy();
+    expect(screen.getByText('Inspect the water pump')).toBeTruthy();
+    expect(screen.getByText('New task assigned')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Mark complete' }));
+    await waitFor(() => {
+      expect(JSON.parse(window.localStorage.getItem('clariva.owner-tasks.v1'))[0]).toMatchObject({
+        title: 'Inspect the water pump',
+        status: 'done',
+        done: true,
+      });
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Mark notification read' }));
+    expect(screen.queryByText('New task assigned')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Owner', exact: true }));
+    await user.click(screen.getByRole('button', { name: 'Tasks' }));
+    expect(await screen.findByText(/Inspect the water pump/)).toBeTruthy();
+    expect(screen.getByText('Villa Lagos · Bisi Okonkwo · done')).toBeTruthy();
   });
 
-  it('keeps on-site chat for property-linked conversations only', async () => {
+  it('keeps owner/on-site chat property-linked and shares replies across demo roles', async () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(screen.getByRole('button', { name: 'Owner', exact: true }));
     await user.click(screen.getByRole('button', { name: 'On-site chat' }));
 
     expect(await screen.findByText(/direct, property-linked conversation/i)).toBeTruthy();
-    expect(screen.getByText(/do not create or assign tasks/i)).toBeTruthy();
-    const noticesBefore = window.localStorage.getItem('clariva.notices.v1');
     await user.selectOptions(screen.getByRole('combobox', { name: 'Chat property' }), 'L1');
     await user.selectOptions(screen.getByRole('combobox', { name: 'On-site contact' }), 'F1');
     await user.type(screen.getByRole('textbox', { name: 'On-site message' }), 'Please check the water pump.');
     await user.click(screen.getByRole('button', { name: 'Send', exact: true }));
 
     await waitFor(() => {
-      expect(JSON.parse(window.localStorage.getItem('clariva.field-messages.v1'))).toContainEqual(
+      expect(JSON.parse(window.localStorage.getItem('clariva.owner-onsite-threads.v1'))).toContainEqual(
         expect.objectContaining({
-          fromRole: 'owner',
-          fromId: 'O1',
+          ownerId: 'O1',
           listingId: 'L1',
-          toStaffId: 'F1',
-          text: 'Please check the water pump.',
+          fieldId: 'F1',
+          messages: [expect.objectContaining({ senderRole: 'owner', text: 'Please check the water pump.' })],
         }),
       );
     });
     expect(JSON.parse(window.localStorage.getItem('clariva.owner-tasks.v1'))).toEqual([]);
-    expect(window.localStorage.getItem('clariva.notices.v1')).toBe(noticesBefore);
+
+    await user.click(screen.getByRole('button', { name: 'On-site', exact: true }));
+    await user.click(screen.getByRole('button', { name: /Inbox/ }));
+    const ownerReply = screen.getByRole('textbox', { name: 'Reply to Adaeze Nwosu about Villa Lagos' });
+    await user.type(ownerReply, 'I will inspect it now.');
+    await user.click(within(ownerReply.closest('.field-msg-reply-row')).getByRole('button', { name: 'Send' }));
+    await waitFor(() => {
+      const thread = JSON.parse(window.localStorage.getItem('clariva.owner-onsite-threads.v1'))[0];
+      expect(thread.messages.at(-1)).toMatchObject({ senderRole: 'field', text: 'I will inspect it now.' });
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Owner', exact: true }));
+    await user.click(screen.getByRole('button', { name: 'On-site chat' }));
+    expect((await screen.findAllByText(/I will inspect it now/)).length).toBeGreaterThan(0);
   });
 
   it('keeps job updates focused on the completed-work history', async () => {

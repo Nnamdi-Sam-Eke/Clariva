@@ -25,6 +25,7 @@ export async function signUp({ email, password, name, role = 'owner' }) {
     ...(role === 'agent' ? { agentProfileId: uid } : {}),
     ...(role === 'owner' ? { ownerProfileId: uid } : {}),
     ...(role === 'client' ? { guestProfileId: uid } : {}),
+    ...(role === 'field' ? { fieldProfileId: uid } : {}),
     createdAt: new Date().toISOString(),
   });
   return { user: cred.user, profile: await getUserProfile(uid) };

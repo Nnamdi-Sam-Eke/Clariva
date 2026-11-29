@@ -25,6 +25,56 @@ service cloud.firestore {
     function isField() {
       return role() == 'field';
     }
+    function validOwnerTaskListing(data) {
+      return !data.keys().hasAny(['listingId']) || data.listingId == null ||
+        (data.listingId is string &&
+          get(/databases/$(database)/documents/listings/$(data.listingId)).data.ownerId == data.ownerId);
+    }
+    function validOwnerTaskAssignee(data) {
+      return data.get('assigneeUid', null) == null ||
+        (data.assigneeUid is string &&
+          data.assigneeId is string &&
+          get(/databases/$(database)/documents/users/$(data.assigneeUid)).data.role == 'field' &&
+          get(/databases/$(database)/documents/users/$(data.assigneeUid)).data.get('fieldProfileId', data.assigneeUid) == data.assigneeId);
+    }
+    function validOwnerOnsiteListing(data) {
+      return data.listingId is string &&
+        get(/databases/$(database)/documents/listings/$(data.listingId)).data.ownerId == data.ownerId;
+    }
+    function validOwnerOnsiteField(data) {
+      return data.fieldUid is string && data.fieldId is string &&
+        get(/databases/$(database)/documents/users/$(data.fieldUid)).data.role == 'field' &&
+        get(/databases/$(database)/documents/users/$(data.fieldUid)).data.get('fieldProfileId', data.fieldUid) == data.fieldId;
+    }
+    function validOwnerOnsiteMessage(message, data) {
+      return message is map &&
+        message.keys().hasOnly(['id', 'senderRole', 'senderUid', 'senderId', 'senderName', 'text', 'createdAt']) &&
+        message.id is string &&
+        message.text is string &&
+        message.text.size() > 0 &&
+        message.text.size() <= 2000 &&
+        message.senderName is string &&
+        message.senderUid == uid() &&
+        (
+          (isOwner() && message.senderRole == 'owner' &&
+            data.ownerUid == uid() &&
+            message.senderId == data.ownerId &&
+            data.ownerId == ownerProfileId()) ||
+          (isField() && message.senderRole == 'field' &&
+            data.fieldUid == uid() &&
+            message.senderId == data.fieldId &&
+            data.fieldId == userDoc().get('fieldProfileId', uid()))
+        );
+    }
+    function validOwnerOnsiteAppend(data) {
+      return data.messages is list &&
+        resource.data.messages is list &&
+        data.messages.size() == resource.data.messages.size() + 1 &&
+        data.messages.hasAll(resource.data.messages) &&
+        validOwnerOnsiteMessage(data.messages[data.messages.size() - 1], data) &&
+        data.unreadOwner == (isOwner() ? 0 : resource.data.get('unreadOwner', 0) + 1) &&
+        data.unreadField == (isField() ? 0 : resource.data.get('unreadField', 0) + 1);
+    }
     function isSubagent() {
       return role() == 'subagent';
     }
@@ -64,6 +114,11 @@ service cloud.firestore {
     function guestAssignedToAgent(guestUid, agentId) {
       return get(/databases/$(database)/documents/users/$(guestUid)).data.get('assignedAgentProfileId', '') == agentId;
     }
+    function validPublishedListingForAgent(listingId, agentId) {
+      return listingId is string &&
+        get(/databases/$(database)/documents/listings/$(listingId)).data.published == true &&
+        get(/databases/$(database)/documents/listings/$(listingId)).data.agentId == agentId;
+    }
     function validInitialConversation(data, sender) {
       return data.messages is list &&
         data.messages.size() == 1 &&
@@ -87,7 +142,7 @@ service cloud.firestore {
         isClient() &&
         data.guestUid == uid() &&
         data.guestId == guestProfileId() &&
-        data.agentId == userDoc().get('assignedAgentProfileId', '') &&
+        validPublishedListingForAgent(data.listingId, data.agentId) &&
         validAgentAccount(data.agentUid, data.agentId) &&
         validInitialConversation(data, 'guest')
       );
@@ -163,14 +218,19 @@ service cloud.firestore {
         (request.resource.data.role != 'owner' ||
           request.resource.data.get('ownerProfileId', uid()) == uid()) &&
         (request.resource.data.role != 'client' ||
-          request.resource.data.get('guestProfileId', uid()) == uid());
+          request.resource.data.get('guestProfileId', uid()) == uid()) &&
+        (request.resource.data.role != 'field' ||
+          request.resource.data.get('fieldProfileId', uid()) == uid());
       allow update: if signedIn() && userId == uid() &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'name', 'email', 'bio', 'location', 'photoURL', 'listingIds', 'updatedAt'
+          'name', 'email', 'bio', 'location', 'photoURL', 'listingIds', 'savedListingIds', 'updatedAt'
         ]) &&
         (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['listingIds']) ||
           (request.resource.data.listingIds is list &&
-            request.resource.data.listingIds.size() <= 100));
+            request.resource.data.listingIds.size() <= 100)) &&
+        (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['savedListingIds']) ||
+          (isClient() && request.resource.data.savedListingIds is list &&
+            request.resource.data.savedListingIds.size() <= 500));
       allow delete: if false;
     }
 
@@ -231,6 +291,119 @@ service cloud.firestore {
     // field tasks / messages
     match /fieldTasks/{taskId} {
       allow read, write: if signedIn() && (isAgent() || isSubagent() || isField() || isOwner());
+    }
+
+    // Owner-created tasks are visible only to their owner and assigned staff.
+    match /ownerTasks/{taskId} {
+      allow read: if signedIn() && (
+        (isOwner() && resource.data.ownerUid == uid() && resource.data.ownerId == ownerProfileId()) ||
+        (isField() && resource.data.assigneeUid == uid())
+      );
+      allow create: if isOwner() &&
+        request.resource.data.keys().hasOnly([
+          'ownerUid', 'ownerId', 'title', 'listingId', 'listingName',
+          'assigneeId', 'assigneeUid', 'assigneeName', 'dueDate',
+          'status', 'done', 'createdAt', 'updatedAt'
+        ]) &&
+        request.resource.data.ownerUid == uid() &&
+        request.resource.data.ownerId == ownerProfileId() &&
+        request.resource.data.title is string &&
+        request.resource.data.title.size() > 0 &&
+        request.resource.data.title.size() <= 200 &&
+        request.resource.data.done == false &&
+        request.resource.data.status == 'open' &&
+        validOwnerTaskListing(request.resource.data) &&
+        validOwnerTaskAssignee(request.resource.data);
+      allow update: if (
+        isOwner() &&
+        resource.data.ownerUid == uid() &&
+        resource.data.ownerId == ownerProfileId() &&
+        request.resource.data.ownerUid == resource.data.ownerUid &&
+        request.resource.data.ownerId == resource.data.ownerId &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'title', 'listingId', 'listingName', 'assigneeId', 'assigneeUid',
+          'assigneeName', 'dueDate', 'status', 'done', 'updatedAt'
+        ]) &&
+        request.resource.data.title is string &&
+        request.resource.data.title.size() > 0 &&
+        request.resource.data.title.size() <= 200 &&
+        request.resource.data.done is bool &&
+        request.resource.data.status in ['open', 'in-progress', 'done'] &&
+        validOwnerTaskListing(request.resource.data) &&
+        validOwnerTaskAssignee(request.resource.data)
+      ) || (
+        isField() &&
+        resource.data.assigneeUid == uid() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['done', 'status', 'updatedAt']) &&
+        request.resource.data.done == true &&
+        request.resource.data.status == 'done'
+      );
+      allow delete: if isOwner() &&
+        resource.data.ownerUid == uid() &&
+        resource.data.ownerId == ownerProfileId();
+    }
+
+    match /taskNotifications/{notificationId} {
+      allow read: if signedIn() && resource.data.recipientUid == uid();
+      allow create: if isOwner() &&
+        request.resource.data.keys().hasOnly([
+          'taskId', 'recipientUid', 'title', 'body', 'read', 'createdAt'
+        ]) &&
+        request.resource.data.recipientUid is string &&
+        request.resource.data.taskId is string &&
+        get(/databases/$(database)/documents/ownerTasks/$(request.resource.data.taskId)).data.ownerUid == uid() &&
+        get(/databases/$(database)/documents/ownerTasks/$(request.resource.data.taskId)).data.assigneeUid == request.resource.data.recipientUid &&
+        request.resource.data.read == false;
+      allow update: if signedIn() &&
+        resource.data.recipientUid == uid() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']) &&
+        request.resource.data.read == true;
+      allow delete: if false;
+    }
+
+    // Owner/on-site conversations are limited to the listing owner and one field account.
+    match /ownerOnsiteThreads/{threadId} {
+      allow read: if signedIn() && (
+        (isOwner() && resource.data.ownerUid == uid() && resource.data.ownerId == ownerProfileId()) ||
+        (isField() && resource.data.fieldUid == uid() &&
+          resource.data.fieldId == userDoc().get('fieldProfileId', uid()))
+      );
+      allow create: if isOwner() &&
+        request.resource.data.keys().hasOnly([
+          'ownerUid', 'ownerId', 'ownerName', 'fieldUid', 'fieldId', 'fieldName',
+          'listingId', 'listingName', 'messages', 'unreadOwner', 'unreadField',
+          'createdAt', 'updatedAt'
+        ]) &&
+        request.resource.data.ownerUid == uid() &&
+        request.resource.data.ownerId == ownerProfileId() &&
+        request.resource.data.ownerName is string &&
+        request.resource.data.fieldName is string &&
+        request.resource.data.listingName is string &&
+        validOwnerOnsiteListing(request.resource.data) &&
+        validOwnerOnsiteField(request.resource.data) &&
+        request.resource.data.messages is list &&
+        request.resource.data.messages.size() == 1 &&
+        validOwnerOnsiteMessage(request.resource.data.messages[0], request.resource.data) &&
+        request.resource.data.unreadOwner == 0 &&
+        request.resource.data.unreadField == 1;
+      allow update: if signedIn() &&
+        (
+          (isOwner() && resource.data.ownerUid == uid() && resource.data.ownerId == ownerProfileId()) ||
+          (isField() && resource.data.fieldUid == uid() &&
+            resource.data.fieldId == userDoc().get('fieldProfileId', uid()))
+        ) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'messages', 'unreadOwner', 'unreadField', 'updatedAt'
+        ]) &&
+        request.resource.data.ownerUid == resource.data.ownerUid &&
+        request.resource.data.ownerId == resource.data.ownerId &&
+        request.resource.data.fieldUid == resource.data.fieldUid &&
+        request.resource.data.fieldId == resource.data.fieldId &&
+        request.resource.data.listingId == resource.data.listingId &&
+        validOwnerOnsiteListing(resource.data) &&
+        validOwnerOnsiteField(resource.data) &&
+        validOwnerOnsiteAppend(request.resource.data);
+      allow delete: if false;
     }
 
     // maintenance blocks

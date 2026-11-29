@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { lazy, Suspense } from 'react';
 import {
   AGENTS,
   BRAND_TAG,
-  CAL_DAYS,
+
   CAL_START,
   CHANNEL_COLOR,
   FIELD_MESSAGES_SEED,
@@ -31,20 +31,73 @@ const FieldViews = lazy(() => import('./views/FieldViews'));
 import ProfileView from './views/ProfileView';
 const ListingImportView = lazy(() => import('./components/ListingImportView'));
 const NotifSettingsView = lazy(() => import('./components/NotifSettingsView'));
+import SharedCataloguePage from './components/SharedCataloguePage';
 import { createInitialConversations, isConversationArray } from './state/conversations';
 import { isRecordArray, usePersistentState } from './state/persistence';
+import {
+  applyRuleAction, blockedRanges, checkStayRules, isRuleArray, validateRuleInput,
+} from './lib/dayRules';
+import { readBookingSettings } from './lib/policies';
+import { applyImport } from './lib/icalImport';
+import { ensureShare, isShareArray, resolveShare } from './lib/catalogueShare';
+import {
+  addNotifications, clearRead, isNotificationArray, isPrefsMap, markRead, recipientKey, resolvePrefs, unreadCount,
+} from './lib/notifications';
+import {
+  isAgentReviewArray, removeReview, saveReply, saveReview,
+} from './lib/agentReviews';
+import {
+  isSettingsMap, newListingDefaults, readListingDefaults, readProfessionalFields,
+} from './lib/agentSettings';
+import {
+  acceptInvite, createInvite, isFieldLinkArray, isInviteArray, isStaffArray, listingsForLink,
+} from './lib/invites';
 import { useWorkspaceData } from './state/workspaceData';
 import { optimizeImage } from './lib/images';
+import {
+  AGENT_LINKS_KEY,
+  AGENT_LISTING_SCOPE,
+  HOLD_REQUESTS_KEY,
+  agentsToNotify,
+  buildHoldRequest,
+  buildLinkRequest,
+  connectedAgentIds,
+  connectedOwnerIds,
+  diffListing,
+  findDateConflict,
+  isHoldArray,
+  isConnected,
+  isLinkArray,
+  summarizeChanges,
+  visibleListingsForAgent,
+} from './state/connections';
+import { buildICalendar, downloadICalendar, guestStayEvent, icsFileName, propertyEvents } from './lib/ical';
 import AuthScreen from './components/AuthScreen';
+import InviteLanding from './components/InviteLanding';
+import NotificationCenter from './views/NotificationCenter';
 import { watchAuth, signOut } from './lib/auth';
 import {
+  createSharedCatalogue,
   findUserByProfileId,
+  getSharedCatalogue,
+  getUserProfile,
   markConversationRead as markFirestoreConversationRead,
+  saveGuestBookmarks,
   sendConversationMessage,
   uploadDataUrl,
   upsertUserProfile,
   watchUserProfile,
   watchConversations,
+  createTaskNotification,
+  deleteOwnerTask as deleteCloudOwnerTask,
+  listFieldAccounts,
+  markTaskNotificationRead as markCloudTaskNotificationRead,
+  saveOwnerTask,
+  sendOwnerOnsiteMessage as sendCloudOwnerOnsiteMessage,
+  updateOwnerTask as updateCloudOwnerTask,
+  watchOwnerOnsiteThreads,
+  watchOwnerTasks,
+  watchTaskNotifications,
 } from './lib/firestoreApi';
 
 const INITIAL_ROLE = 'agent';
@@ -169,6 +222,10 @@ function isProfileRecordMap(value) {
 }
 
 function App() {
+  const sharedCatalogueToken = useMemo(
+    () => new URLSearchParams(window.location.search).get('catalogue'),
+    [],
+  );
   const [currentRole, setCurrentRole] = useState(INITIAL_ROLE);
   const [currentOwner, setCurrentOwner] = useState('O1');
   const [currentGuestClient, setCurrentGuestClient] = useState('G1');
@@ -185,9 +242,10 @@ function App() {
     } catch (e) {}
     return [];
   });
-  useEffect(() => {
-    try { window.localStorage.setItem('clariva.bookmarks.v1', JSON.stringify(bookmarks)); } catch (e) {}
-  }, [bookmarks]);
+  const [bookmarkSyncUid, setBookmarkSyncUid] = useState('');
+  const [sharedCatalogue, setSharedCatalogue] = useState(null);
+  const [sharedCatalogueLoading, setSharedCatalogueLoading] = useState(false);
+  const [sharedCatalogueError, setSharedCatalogueError] = useState('');
 
   const [ownerTasks, setOwnerTasks] = useState(() => {
     try {
@@ -199,9 +257,16 @@ function App() {
     } catch (e) {}
     return [];
   });
-  useEffect(() => {
-    try { window.localStorage.setItem('clariva.owner-tasks.v1', JSON.stringify(ownerTasks)); } catch (e) {}
-  }, [ownerTasks]);
+  const [taskAssignees, setTaskAssignees] = useState(FIELD_STAFF);
+  const [taskNotifications, setTaskNotifications] = useState(() => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem('clariva.task-notifications.v1') || '[]');
+      return Array.isArray(saved) ? saved : [];
+    } catch (error) {
+      return [];
+    }
+  });
+  const [taskSyncError, setTaskSyncError] = useState('');
 
   const [notifPrefs, setNotifPrefs] = useState(() => {
     try {
@@ -222,6 +287,17 @@ function App() {
   const [demoMode, setDemoMode] = useState(isTestEnv);
 
   useEffect(() => {
+    if (demoMode || isTestEnv) {
+      try { window.localStorage.setItem('clariva.owner-tasks.v1', JSON.stringify(ownerTasks)); } catch (e) {}
+    }
+  }, [demoMode, ownerTasks]);
+  useEffect(() => {
+    if (demoMode || isTestEnv) {
+      try { window.localStorage.setItem('clariva.task-notifications.v1', JSON.stringify(taskNotifications)); } catch (e) {}
+    }
+  }, [demoMode, taskNotifications]);
+
+  useEffect(() => {
     if (isTestEnv || demoMode) {
       setAuthSession(false);
       return undefined;
@@ -238,6 +314,7 @@ function App() {
         if (role === 'agent') setCurrentAgent(session.profile.agentProfileId || session.user.uid);
         if (role === 'owner') setCurrentOwner(session.profile.ownerProfileId || session.user.uid);
         if (role === 'client') setCurrentGuestClient(session.profile.guestProfileId || session.user.uid);
+        if (role === 'field') setCurrentStaff(session.profile.fieldProfileId || session.user.uid);
       }
     });
     // Never stay stuck on "Connecting…" if Firebase is slow/blocked
@@ -335,10 +412,149 @@ function App() {
       ? authSession?.profile?.ownerProfileId || authSession?.user?.uid
       : currentRole === 'client'
         ? authSession?.profile?.guestProfileId || authSession?.user?.uid
-        : authSession?.user?.uid;
+        : authSession?.profile?.fieldProfileId || authSession?.user?.uid;
+  const bookmarkAccountUid = cloudWorkspaceEnabled
+    && currentRole === 'client'
+    && authSession?.profile?.role === 'client'
+    ? authSession.user.uid
+    : '';
+  useEffect(() => {
+    if (!bookmarkAccountUid) {
+      setBookmarkSyncUid('');
+      return undefined;
+    }
+
+    let active = true;
+    setBookmarkSyncUid('');
+    const accountStorageKey = `clariva.bookmarks.v1.${bookmarkAccountUid}`;
+    let localBookmarks = [];
+    try {
+      const saved = window.localStorage.getItem(accountStorageKey);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.every((id) => typeof id === 'string')) localBookmarks = parsed;
+      }
+    } catch (error) {
+      console.error('Unable to load account bookmarks from this browser.', error);
+      setStatusMessage('Saved listings could not be loaded from this browser.');
+    }
+
+    getUserProfile(bookmarkAccountUid).then((profile) => {
+      if (!active) return;
+      const cloudBookmarks = Array.isArray(profile?.savedListingIds)
+        ? profile.savedListingIds.filter((id) => typeof id === 'string')
+        : [];
+      setBookmarks([...new Set([...cloudBookmarks, ...localBookmarks])]);
+      setBookmarkSyncUid(bookmarkAccountUid);
+    }).catch((error) => {
+      if (!active) return;
+      console.error('Saved listings could not be loaded from the account.', error);
+      setStatusMessage(error.message || 'Saved listings could not be loaded from the account.');
+      setBookmarks(localBookmarks);
+      setBookmarkSyncUid(bookmarkAccountUid);
+    });
+
+    return () => { active = false; };
+  }, [bookmarkAccountUid]);
+
+  useEffect(() => {
+    if (bookmarkAccountUid && bookmarkSyncUid !== bookmarkAccountUid) return;
+    const key = bookmarkAccountUid
+      ? `clariva.bookmarks.v1.${bookmarkAccountUid}`
+      : 'clariva.bookmarks.v1';
+    try {
+      window.localStorage.setItem(key, JSON.stringify(bookmarks));
+    } catch (error) {
+      console.error('Saved listings could not be saved in this browser.', error);
+      setStatusMessage('Saved listings could not be saved in this browser.');
+    }
+  }, [bookmarkAccountUid, bookmarkSyncUid, bookmarks]);
+
+  useEffect(() => {
+    if (!bookmarkAccountUid || bookmarkSyncUid !== bookmarkAccountUid) return;
+    saveGuestBookmarks(bookmarkAccountUid, bookmarks).catch((error) => {
+      console.error('Saved listings could not be synchronized with the account.', error);
+      setStatusMessage(error.message || 'Saved listings could not be synchronized with the account.');
+    });
+  }, [bookmarkAccountUid, bookmarkSyncUid, bookmarks]);
+
+  const [catalogueShares, setCatalogueShares] = usePersistentState('clariva.catalogue-shares.v1', [], isShareArray);
+  const hasLocalShare = Boolean(sharedCatalogueToken) && catalogueShares.some((share) => share.token === sharedCatalogueToken);
+
+  useEffect(() => {
+    if (!sharedCatalogueToken || hasLocalShare) return undefined;
+    let active = true;
+    setSharedCatalogueLoading(true);
+    setSharedCatalogueError('');
+    getSharedCatalogue(sharedCatalogueToken).then((catalogue) => {
+      if (active) setSharedCatalogue(catalogue);
+    }).catch((error) => {
+      if (!active) return;
+      console.error('Shared catalogue could not be loaded.', error);
+      setSharedCatalogueError(error.message || 'This catalogue could not be loaded.');
+    }).finally(() => {
+      if (active) setSharedCatalogueLoading(false);
+    });
+    return () => { active = false; };
+  }, [hasLocalShare, sharedCatalogueToken]);
+  const cloudTaskSyncEnabled = !demoMode
+    && Boolean(authSession?.user?.uid)
+    && authSession?.profile?.role === currentRole
+    && ['owner', 'field'].includes(currentRole);
   const handleWorkspaceError = useCallback((error) => {
     setStatusMessage(error.message || 'Workspace changes could not be saved.');
   }, []);
+  useEffect(() => {
+    if (!cloudTaskSyncEnabled || !authSession?.user?.uid) {
+      if (!demoMode) setTaskNotifications([]);
+      setTaskSyncError('');
+      setTaskAssignees(FIELD_STAFF);
+      return undefined;
+    }
+
+    let active = true;
+    setTaskSyncError('');
+    setOwnerTasks([]);
+    if (currentRole === 'owner') setTaskAssignees([]);
+    const stopTasks = watchOwnerTasks({
+      role: currentRole,
+      uid: authSession.user.uid,
+      profileId: cloudProfileId,
+      onChange: setOwnerTasks,
+      onError: (error) => {
+        console.error('Owner task sync failed', error);
+        setTaskSyncError(error.message || 'Owner task sync failed.');
+        handleWorkspaceError(error);
+      },
+    });
+    const stopNotifications = currentRole === 'field'
+      ? watchTaskNotifications({
+        uid: authSession.user.uid,
+        onChange: setTaskNotifications,
+        onError: (error) => {
+          console.error('Task notification sync failed', error);
+          setTaskSyncError(error.message || 'Task notifications could not be loaded.');
+          handleWorkspaceError(error);
+        },
+      })
+      : () => {};
+    if (currentRole === 'owner') {
+      listFieldAccounts().then((accounts) => {
+        if (active) setTaskAssignees(accounts);
+      }).catch((error) => {
+        if (active) {
+          console.error('Field staff accounts could not be loaded', error);
+          setTaskSyncError(error.message || 'Field staff accounts could not be loaded.');
+          handleWorkspaceError(error);
+        }
+      });
+    }
+    return () => {
+      active = false;
+      stopTasks();
+      stopNotifications();
+    };
+  }, [authSession?.user?.uid, cloudProfileId, cloudTaskSyncEnabled, currentRole, demoMode, handleWorkspaceError]);
   const workspaceData = useWorkspaceData({
     cloudEnabled: cloudWorkspaceEnabled,
     role: currentRole,
@@ -358,6 +574,10 @@ function App() {
     cloudReady: workspaceReady,
     cloudSyncError,
   } = workspaceData;
+  const localSharedCatalogue = useMemo(
+    () => (hasLocalShare ? resolveShare(catalogueShares, sharedCatalogueToken, listings).catalogue || null : null),
+    [catalogueShares, hasLocalShare, listings, sharedCatalogueToken],
+  );
   const [cloudUserProfile, setCloudUserProfile] = useState(null);
   useEffect(() => {
     if (!cloudWorkspaceEnabled || !authSession?.user?.uid) {
@@ -379,6 +599,8 @@ function App() {
     isProfileRecordMap,
   );
   const [notices, setNotices, noticesStorageError] = usePersistentState('clariva.notices.v1', NOTICES, isNoticeArray);
+  const [agentLinks, setAgentLinks, agentLinksStorageError] = usePersistentState(AGENT_LINKS_KEY, [], isLinkArray);
+  const [holdRequests, setHoldRequests, holdRequestsStorageError] = usePersistentState(HOLD_REQUESTS_KEY, [], isHoldArray);
   const [clientNotifications, setClientNotifications, clientNotificationsStorageError] = usePersistentState(
     'clariva.client-notifications.v1',
     [],
@@ -396,6 +618,15 @@ function App() {
   const [reviews, setReviews, reviewsStorageError] = usePersistentState('clariva.reviews.v1', [], isReviewArray);
   const [reviewResponses, setReviewResponses, reviewResponsesStorageError] = usePersistentState('clariva.review-responses.v1', [], isReviewResponseArray);
   const [maintenanceBlocks, setMaintenanceBlocks, maintenanceStorageError] = usePersistentState('clariva.maintenance-blocks.v1', MAINTENANCE_BLOCKS_SEED, isMaintenanceBlockArray);
+  const [inviteToken, setInviteToken] = useState(() => new URLSearchParams(window.location.search).get('invite'));
+  const [notifications, setNotifications] = usePersistentState('clariva.notifications.v1', [], isNotificationArray);
+  const [notifPrefsMap, setNotifPrefsMap] = usePersistentState('clariva.notif-prefs.v2', {}, isPrefsMap);
+  const [agentReviews, setAgentReviews] = usePersistentState('clariva.agent-reviews.v1', [], isAgentReviewArray);
+  const [agentSettings, setAgentSettings] = usePersistentState('clariva.agent-settings.v1', {}, isSettingsMap);
+  const [invites, setInvites] = usePersistentState('clariva.invites.v1', [], isInviteArray);
+  const [fieldLinks, setFieldLinks] = usePersistentState('clariva.field-links.v1', [], isFieldLinkArray);
+  const [extraStaff, setExtraStaff] = usePersistentState('clariva.field-staff.v1', [], isStaffArray);
+  const [dayRules, setDayRules, dayRulesStorageError] = usePersistentState('clariva.day-rules.v1', [], isRuleArray);
   const [auditHistory, setAuditHistory, auditStorageError] = usePersistentState('clariva.audit-history.v1', [], isAuditArray);
   // Subagents created by owners. Stored as agent-shaped records with isSubagent + linkedOwnerId.
   const [subagents, setSubagents, _subagentsError] = usePersistentState(
@@ -412,6 +643,20 @@ function App() {
   const [conversationSyncError, setConversationSyncError] = useState('');
   const [conversationSyncing, setConversationSyncing] = useState(false);
   const [activeThreadGuest, setActiveThreadGuest] = useState('G1');
+  const [activeClientConversationId, setActiveClientConversationId] = useState('');
+  const [activeClientMessageTarget, setActiveClientMessageTarget] = useState(null);
+  const [ownerOnsiteThreads, setOwnerOnsiteThreads] = useState(() => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem('clariva.owner-onsite-threads.v1') || '[]');
+      return Array.isArray(saved) ? saved : [];
+    } catch (error) {
+      console.error('Unable to load saved owner/on-site conversations.', error);
+      return [];
+    }
+  });
+  const [ownerOnsiteSyncError, setOwnerOnsiteSyncError] = useState('');
+  const [ownerOnsiteSyncing, setOwnerOnsiteSyncing] = useState(false);
+  const signedInRole = authSession?.profile?.role === 'subagent' ? 'agent' : authSession?.profile?.role;
   const cloudChatEnabled = !demoMode
     && Boolean(authSession?.user?.uid)
     && ['agent', 'client'].includes(currentRole)
@@ -419,6 +664,10 @@ function App() {
   const chatProfileId = currentRole === 'agent'
     ? authSession?.profile?.agentProfileId || authSession?.user?.uid
     : authSession?.profile?.guestProfileId || authSession?.user?.uid;
+  const cloudOnsiteChatEnabled = !demoMode
+    && Boolean(authSession?.user?.uid)
+    && ['owner', 'field'].includes(currentRole)
+    && signedInRole === currentRole;
 
   useEffect(() => {
     if (!cloudChatEnabled) {
@@ -446,6 +695,41 @@ function App() {
     });
   }, [authSession, chatProfileId, cloudChatEnabled, currentRole]);
 
+  useEffect(() => {
+    if (!cloudOnsiteChatEnabled) {
+      setOwnerOnsiteSyncing(false);
+      setOwnerOnsiteSyncError('');
+      return undefined;
+    }
+    setOwnerOnsiteThreads([]);
+    setOwnerOnsiteSyncing(true);
+    setOwnerOnsiteSyncError('');
+    return watchOwnerOnsiteThreads({
+      role: currentRole,
+      uid: authSession.user.uid,
+      profileId: cloudProfileId,
+      onChange: (threads) => {
+        setOwnerOnsiteThreads(threads);
+        setOwnerOnsiteSyncing(false);
+      },
+      onError: (error) => {
+        console.error('Owner/on-site conversation sync failed', error);
+        setOwnerOnsiteSyncError(error.message || 'On-site conversations could not be synced.');
+        setOwnerOnsiteSyncing(false);
+      },
+    });
+  }, [authSession, cloudOnsiteChatEnabled, cloudProfileId, currentRole]);
+
+  useEffect(() => {
+    if (cloudOnsiteChatEnabled) return;
+    try {
+      window.localStorage.setItem('clariva.owner-onsite-threads.v1', JSON.stringify(ownerOnsiteThreads));
+    } catch (error) {
+      console.error('Unable to save owner/on-site conversations in this browser.', error);
+      setOwnerOnsiteSyncError('On-site conversations could not be saved in this browser.');
+    }
+  }, [cloudOnsiteChatEnabled, ownerOnsiteThreads]);
+
   const [editDraft, setEditDraft] = useState(null);
   const [editGalleryIndex, setEditGalleryIndex] = useState(0);
   const [galleryIndex, setGalleryIndex] = useState(0);
@@ -468,10 +752,13 @@ function App() {
     reservationsSyncError,
     profileStorageError,
     noticesStorageError,
+    agentLinksStorageError,
+    holdRequestsStorageError,
     clientNotificationsStorageError,
     reviewsStorageError,
     reviewResponsesStorageError,
     maintenanceStorageError,
+    dayRulesStorageError,
     auditStorageError,
     conversationsStorageError,
   ].filter(Boolean);
@@ -487,7 +774,21 @@ function App() {
       paid: 0,
       tasks: [],
     })),
-  ], [maintenanceBlocks, reservations]);
+    ...listings.flatMap((listing) => blockedRanges(listing, dayRules).map((range) => ({
+      id: `${range.rule.id}:${range.in}`,
+      ruleId: range.rule.id,
+      listing: listing.id,
+      in: range.in,
+      out: range.out,
+      guest: '',
+      channel: 'Blocked',
+      reason: range.rule.season || range.rule.note || 'Blocked by host',
+      status: 'confirmed',
+      dayBlock: true,
+      paid: 0,
+      tasks: [],
+    }))),
+  ], [maintenanceBlocks, reservations, listings, dayRules]);
 
   const recordAudit = (entry) => {
     const createdAt = new Date().toISOString();
@@ -516,18 +817,41 @@ function App() {
     return { ...person, ...cloudProfile, ...savedProfile, id };
   }, [authSession, cloudProfileId, cloudUserProfile, cloudWorkspaceEnabled, profileRecords]);
 
+  // Real (signed-in) people are not in the demo seed. This lets every lookup fall back to the
+  // signed-in profile so names resolve for real accounts as well as for the demo.
+  const signedInPerson = useCallback((role, id) => {
+    const profile = authSession?.profile;
+    if (!profile || !id) return null;
+    const profileRole = profile.role === 'subagent' ? 'agent' : profile.role;
+    if (profileRole !== role) return null;
+    const ownId = role === 'agent'
+      ? profile.agentProfileId || authSession.user?.uid
+      : role === 'owner'
+        ? profile.ownerProfileId || authSession.user?.uid
+        : role === 'client'
+          ? profile.guestProfileId || authSession.user?.uid
+          : null;
+    if (!ownId || ownId !== id) return null;
+    return { id, name: profile.name || profile.displayName || authSession.user?.displayName || 'You' };
+  }, [authSession]);
+
   const ownerByIdFull = useCallback((id) => {
-    const owner = ownerById(id);
+    const owner = ownerById(id) || signedInPerson('owner', id);
     return owner ? profileForPerson('owner', id, owner) : undefined;
-  }, [profileForPerson]);
+  }, [profileForPerson, signedInPerson]);
   const guestByIdFull = useCallback((id) => {
-    const guest = guestById(id);
+    const guest = guestById(id) || signedInPerson('client', id);
     return guest ? profileForPerson('client', id, guest) : undefined;
-  }, [profileForPerson]);
+  }, [profileForPerson, signedInPerson]);
+  const fieldStaffLookup = useCallback((id) => fieldStaffById(id) || extraStaff.find((staff) => staff.id === id), [extraStaff]);
   const fieldStaffByIdFull = useCallback((id) => {
-    const staff = fieldStaffById(id);
-    return staff ? profileForPerson('field', id, staff) : undefined;
-  }, [profileForPerson]);
+    const staff = fieldStaffLookup(id);
+    return staff ? profileForPerson('field', id, staff) : (
+      currentRole === 'field' && currentStaff === id
+        ? { ...authSession?.profile, id }
+        : undefined
+    );
+  }, [authSession?.profile, currentRole, currentStaff, fieldStaffLookup, profileForPerson]);
 
   const ownerListings = useMemo(() => listings.filter((l) => l.ownerId === currentOwner), [currentOwner, listings]);
   const ownerReservations = useMemo(() => {
@@ -545,25 +869,35 @@ function App() {
       isSubagent: true,
       linkedOwnerId: s.linkedOwnerId,
     }));
-    return [...base, ...extras].map((agent) => profileForPerson('agent', agent.id, agent));
-  }, [profileForPerson, subagents]);
+    const everyone = [...base, ...extras];
+    const self = signedInPerson('agent', currentAgent);
+    if (self && !everyone.some((agent) => agent.id === self.id)) {
+      everyone.push({ ...self, role: 'Agent', isSubagent: false, linkedOwnerId: null });
+    }
+    return everyone.map((agent) => profileForPerson('agent', agent.id, agent));
+  }, [currentAgent, profileForPerson, signedInPerson, subagents]);
 
-  const agentByIdFull = useCallback((id) => allAgents.find((a) => a.id === id) || agentById(id), [allAgents]);
+  const agentByIdFull = useCallback((id) => allAgents.find((a) => a.id === id) || agentById(id) || signedInPerson('agent', id) || undefined, [allAgents, signedInPerson]);
+  // Agents connected to the signed-in owner: an accepted request, or already managing a listing.
   const ownerAgents = useMemo(() => {
-    const ids = [...new Set(ownerListings.map((l) => l.agentId))];
+    const ids = connectedAgentIds(currentOwner, { links: agentLinks, listings });
     return ids.map(agentByIdFull).filter(Boolean);
-  }, [agentByIdFull, ownerListings]);
-  const allOwners = useMemo(
-    () => OWNERS.map((owner) => profileForPerson('owner', owner.id, owner)),
-    [profileForPerson],
-  );
-  const allGuests = useMemo(
-    () => GUESTS.map((guest) => profileForPerson('client', guest.id, guest)),
-    [profileForPerson],
-  );
+  }, [agentByIdFull, agentLinks, currentOwner, listings]);
+  const allOwners = useMemo(() => {
+    const people = [...OWNERS];
+    const self = signedInPerson('owner', currentOwner);
+    if (self && !people.some((owner) => owner.id === self.id)) people.push(self);
+    return people.map((owner) => profileForPerson('owner', owner.id, owner));
+  }, [currentOwner, profileForPerson, signedInPerson]);
+  const allGuests = useMemo(() => {
+    const people = [...GUESTS];
+    const self = signedInPerson('client', currentGuestClient);
+    if (self && !people.some((guest) => guest.id === self.id)) people.push(self);
+    return people.map((guest) => profileForPerson('client', guest.id, guest));
+  }, [currentGuestClient, profileForPerson, signedInPerson]);
   const allFieldStaff = useMemo(
-    () => FIELD_STAFF.map((staff) => profileForPerson('field', staff.id, staff)),
-    [profileForPerson],
+    () => [...FIELD_STAFF, ...extraStaff].map((staff) => profileForPerson('field', staff.id, staff)),
+    [extraStaff, profileForPerson],
   );
 
   const profilePage = useMemo(() => {
@@ -612,6 +946,13 @@ function App() {
           ? listings.filter((listing) => listing.ownerId === id && listing.published !== false)
           : [],
       reviews,
+      agentReviews: role === 'agent'
+        ? agentReviews
+          .filter((review) => review.agentId === id)
+          .map((review) => ({ ...review, ownerName: ownerByIdFull(review.ownerId)?.name || 'Owner' }))
+        : [],
+      canReviewAgent: role === 'agent' && currentRole === 'owner' && person.linkedOwnerId !== currentOwner
+        && isConnected(currentOwner, id, { links: agentLinks, listings }),
       stays,
       returnTo: profileTarget.returnTo,
       isOwnProfile: currentRole === role && (
@@ -621,7 +962,7 @@ function App() {
         || (role === 'field' && currentStaff === id)
       ),
     };
-  }, [agentByIdFull, authSession, cloudProfileId, cloudUserProfile, cloudWorkspaceEnabled, currentAgent, currentGuestClient, currentOwner, currentRole, currentStaff, fieldStaffByIdFull, guestByIdFull, listings, ownerByIdFull, profileRecords, profileTarget, reservations, reviews]);
+  }, [agentByIdFull, authSession, cloudProfileId, cloudUserProfile, cloudWorkspaceEnabled, currentAgent, currentGuestClient, currentOwner, currentRole, currentStaff, fieldStaffByIdFull, guestByIdFull, listings, ownerByIdFull, profileRecords, profileTarget, reservations, reviews, agentReviews, agentLinks]);
 
   const currentAgentRecord = useMemo(() => agentByIdFull(currentAgent), [agentByIdFull, currentAgent]);
   const topbarProfileId = currentRole === 'agent'
@@ -687,16 +1028,26 @@ function App() {
     setStatusMessage('Returned to Owner portal.');
   }, [currentAgentRecord, currentOwner, setCurrentOwner, setCurrentRole, setActiveView, setStatusMessage]);
 
-  // Subagents get full portfolio visibility (all listings). Normal agents only see assigned ones.
-  const agentListings = useMemo(() => {
-    if (isOperatingAsSubagent) return listings;
-    return listings.filter((l) => l.agentId === currentAgent);
-  }, [currentAgent, listings, isOperatingAsSubagent]);
+  // Every agent (sub-agents included) MANAGES only the listings assigned to them. They can also
+  // READ every listing of an owner they are connected to; that is what powers auto updates.
+  // A sub-agent is always connected to the owner it belongs to.
+  const effectiveLinks = useMemo(() => [
+    ...agentLinks,
+    ...(subagents || [])
+      .filter((subagent) => subagent.linkedOwnerId)
+      .map((subagent) => ({
+        id: `self-${subagent.id}`, ownerId: subagent.linkedOwnerId, agentId: subagent.id, listingIds: [], status: 'active',
+      })),
+  ], [agentLinks, subagents]);
+  const agentListings = useMemo(() => listings.filter((l) => l.agentId === currentAgent), [currentAgent, listings]);
+  const agentVisibleListings = useMemo(
+    () => visibleListingsForAgent(currentAgent, { listings, links: effectiveLinks, scope: AGENT_LISTING_SCOPE }),
+    [currentAgent, effectiveLinks, listings],
+  );
   const agentReservations = useMemo(() => {
-    if (isOperatingAsSubagent) return reservations;
     const ids = new Set(agentListings.map((listing) => listing.id));
     return reservations.filter((reservation) => ids.has(reservation.listing));
-  }, [agentListings, reservations, isOperatingAsSubagent]);
+  }, [agentListings, reservations]);
   const reservationsForRole = currentRole === 'owner'
     ? ownerReservations
     : currentRole === 'agent'
@@ -713,14 +1064,17 @@ function App() {
     notification.guest === currentGuestClient && !notification.read
   ));
   const agentOwners = useMemo(() => {
-    const ids = [...new Set(agentListings.map((l) => l.ownerId).filter(Boolean))];
+    const ids = connectedOwnerIds(currentAgent, { links: effectiveLinks, listings });
     return ids.map(ownerByIdFull).filter(Boolean);
-  }, [agentListings, ownerByIdFull]);
+  }, [currentAgent, effectiveLinks, listings, ownerByIdFull]);
 
   const receivedNoticesForAgent = useMemo(() => {
-    const ownerIds = new Set(agentListings.map((l) => l.ownerId));
+    const ownerIds = new Set(connectedOwnerIds(currentAgent, { links: effectiveLinks, listings }));
     return notices.filter((n) => ownerIds.has(n.ownerId) && (n.agentId === currentAgent || n.agentId === 'all'));
-  }, [agentListings, notices, currentAgent]);
+  }, [currentAgent, effectiveLinks, listings, notices]);
+  const unreadNoticeCount = receivedNoticesForAgent.filter((notice) => !notice.readByAgent).length;
+  const pendingLinkCountForAgent = agentLinks.filter((link) => link.agentId === currentAgent && link.status === 'pending').length;
+  const pendingHoldCountForOwner = holdRequests.filter((hold) => hold.ownerId === currentOwner && hold.status === 'pending').length;
 
   const activeConversations = cloudChatEnabled ? firestoreConversations : conversations;
   const conversationThreads = useMemo(() => {
@@ -740,21 +1094,27 @@ function App() {
       });
     }
 
-    return INBOX_THREADS.map((thread) => {
-      const conversation = conversations.find((item) => item.guest === thread.guest);
-      const lastMessage = conversation?.messages.at(-1);
+    return conversations.map((conversation) => {
+      const lastMessage = conversation.messages.at(-1);
+      const lastMessageTime = lastMessage?.createdAt ? new Date(lastMessage.createdAt) : null;
       return {
-        ...thread,
-        last: lastMessage?.text || thread.last,
-        unread: conversation?.unreadAgent ?? conversation?.unread ?? thread.unread,
+        ...conversation,
+        id: conversation.id || `${encodeURIComponent(conversation.guest)}__${encodeURIComponent(conversation.agentId || '')}`,
+        time: lastMessageTime && !Number.isNaN(lastMessageTime.getTime())
+          ? lastMessageTime.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+          : '',
+        last: lastMessage?.text || '',
+        unread: conversation.unreadAgent ?? conversation.unread ?? 0,
       };
     });
   }, [cloudChatEnabled, conversations, firestoreConversations]);
 
   useEffect(() => {
     if (!cloudChatEnabled || currentRole !== 'agent' || activeView !== 'inbox' || !firestoreConversations.length) return;
-    const selected = firestoreConversations.find((conversation) => conversation.guest === activeThreadGuest);
-    if (!selected) {
+    const selected = firestoreConversations.find((conversation) => (
+      conversation.id === activeThreadGuest || conversation.guest === activeThreadGuest
+    ));
+    if (activeThreadGuest && !selected) {
       setActiveThreadGuest(firestoreConversations[0].guest);
       return;
     }
@@ -777,13 +1137,17 @@ function App() {
       return;
     }
 
-    const conversation = firestoreConversations.find((item) => item.guest === currentGuestClient);
+    const conversation = firestoreConversations.find((item) => (
+      item.id === activeClientConversationId
+      || (item.guest === currentGuestClient && item.agentId === activeClientMessageTarget?.agentId)
+      || (!activeClientMessageTarget?.agentId && item.guest === currentGuestClient)
+    ));
     if (!conversation?.id || !conversation.unreadGuest) return;
     markFirestoreConversationRead(conversation.id, 'guest').catch((error) => {
       console.error('Unable to mark conversation as read', error);
       setConversationSyncError(error.message || 'Unable to mark conversation as read.');
     });
-  }, [activeView, cloudChatEnabled, currentGuestClient, currentRole, firestoreConversations, setConversations]);
+  }, [activeClientConversationId, activeClientMessageTarget, activeView, cloudChatEnabled, currentGuestClient, currentRole, firestoreConversations, setConversations]);
 
   const searchResults = useMemo(() => {
     const query = searchQuery.trim().toLocaleLowerCase();
@@ -924,6 +1288,29 @@ function App() {
 
   const openListing = (id) => {
     setDrawerStack((stack) => [...stack, { type: 'listing', id }]);
+  };
+
+  const startListingConversation = (listingId) => {
+    const listing = listingById(listingId);
+    if (!listing?.agentId) {
+      setStatusMessage('This listing does not have a managing agent assigned yet.');
+      return;
+    }
+    const conversation = activeConversations.find((item) => (
+      item.guest === currentGuestClient && item.agentId === listing.agentId
+    ));
+    const id = conversation?.id
+      || `${encodeURIComponent(currentGuestClient)}__${encodeURIComponent(listing.agentId)}`;
+    setActiveClientConversationId(id);
+    setActiveClientMessageTarget({
+      conversationId: id,
+      listingId,
+      agentId: listing.agentId,
+      agentName: agentByIdFull(listing.agentId)?.name || 'Your agent',
+    });
+    closeDrawer();
+    setActiveView('client-messages');
+    setStatusMessage(`Message ${agentByIdFull(listing.agentId)?.name || 'your agent'} about ${listing.name}.`);
   };
 
   const startOfflineReservation = (listingId) => {
@@ -1094,10 +1481,16 @@ function App() {
     setDrawerStack((stack) => [...stack, { type: 'booking-form', id: listingId }]);
   };
 
-  const openThread = (guestId) => {
-    setActiveThreadGuest(guestId);
+  const openThread = (threadId) => {
+    const selected = activeConversations.find((conversation) => (
+      conversation.id === threadId || conversation.guest === threadId
+    ));
+    const guestId = selected?.guest || threadId;
+    setActiveThreadGuest(selected?.id || guestId);
     if (cloudChatEnabled) {
-      const conversation = firestoreConversations.find((item) => item.guest === guestId);
+      const conversation = firestoreConversations.find((item) => (
+        item.id === threadId || item.guest === guestId
+      ));
       if (conversation?.id) {
         markFirestoreConversationRead(conversation.id, 'agent').catch((error) => {
           console.error('Unable to mark conversation as read', error);
@@ -1114,7 +1507,7 @@ function App() {
     )));
   };
 
-  const sendMessage = (guestId, rawText) => {
+  const sendMessage = (guestId, rawText, target = {}) => {
     const text = rawText.trim();
     if (!text) {
       setStatusMessage('Enter a message before sending.');
@@ -1127,15 +1520,23 @@ function App() {
 
     const sender = currentRole === 'agent' ? 'agent' : 'guest';
     if (cloudChatEnabled) {
-      const existing = firestoreConversations.find((conversation) => conversation.guest === guestId);
-      const reservation = reservations.find((item) => item.guest === currentGuestClient);
-      const listing = reservation ? listingById(reservation.listing) : null;
+      const desiredAgentId = sender === 'agent' ? currentAgent : target.agentId;
+      const existing = firestoreConversations.find((conversation) => (
+        (target.conversationId && conversation.id === target.conversationId)
+        || (conversation.guest === guestId && (!desiredAgentId || conversation.agentId === desiredAgentId))
+      ));
+      const reservation = sender === 'guest'
+        ? reservations.find((item) => item.guest === currentGuestClient)
+        : null;
+      const listing = target.listingId
+        ? listingById(target.listingId)
+        : reservation ? listingById(reservation.listing) : null;
       let recipientUid = sender === 'agent'
         ? existing?.guestUid
-        : existing?.agentUid || authSession.profile.assignedAgentUid || reservation?.agentUid || listing?.agentUid;
+        : existing?.agentUid || target.agentUid || authSession.profile.assignedAgentUid || reservation?.agentUid || listing?.agentUid;
       const recipientProfileId = sender === 'agent'
         ? existing?.guestId || existing?.guest
-        : existing?.agentId || authSession.profile.assignedAgentProfileId || reservation?.agentId || listing?.agentId;
+        : existing?.agentId || target.agentId || authSession.profile.assignedAgentProfileId || reservation?.agentId || listing?.agentId;
       const senderProfileId = chatProfileId;
 
       const guestProfileId = sender === 'guest' ? senderProfileId : recipientProfileId;
@@ -1146,14 +1547,26 @@ function App() {
         }
         if (!recipientUid) {
           const recipientRole = sender === 'agent' ? 'client' : 'agent';
-          const recipient = await findUserByProfileId(recipientRole, recipientProfileId);
-          recipientUid = recipient?.uid || '';
+          try {
+            const recipient = await findUserByProfileId(recipientRole, recipientProfileId);
+            recipientUid = recipient?.uid || '';
+          } catch (error) {
+            if (recipientRole !== 'agent' || !(listing?.agentUid || listing?.agentId === recipientProfileId)) {
+              throw error;
+            }
+          }
+          if (!recipientUid && recipientRole === 'agent') {
+            recipientUid = listing?.agentUid || (
+              listing?.agentId === recipientProfileId ? recipientProfileId : ''
+            );
+          }
         }
         if (!recipientUid) {
           throw new Error('The other participant is not linked to a signed-in account yet. Ask an administrator to connect the profiles.');
         }
 
-        const conversationId = existing?.id || `${encodeURIComponent(guestProfileId)}__${encodeURIComponent(agentProfileId)}`;
+        const conversationId = existing?.id || target.conversationId
+          || `${encodeURIComponent(guestProfileId)}__${encodeURIComponent(agentProfileId)}`;
         const guest = sender === 'guest' ? guestById(currentGuestClient) : guestById(guestId);
         const agent = agentByIdFull(sender === 'agent' ? currentAgent : agentProfileId);
         await sendConversationMessage({
@@ -1163,7 +1576,7 @@ function App() {
           senderProfileId,
           recipientUid,
           recipientProfileId,
-          listingId: existing?.listingId || listing?.id || '',
+          listingId: existing?.listingId || target.listingId || listing?.id || '',
           guestName: guest?.name || (sender === 'guest' ? authSession.profile.name : existing?.guestName) || '',
           agentName: agent?.name || (sender === 'agent' ? authSession.profile.name : existing?.agentName) || '',
           text,
@@ -1182,8 +1595,27 @@ function App() {
       });
     }
 
+    {
+      const convoAgent = target.agentId || listingById(target.listingId)?.agentId
+        || conversations.find((item) => item.guest === guestId)?.agentId || '';
+      notify({
+        category: 'messages',
+        title: sender === 'agent'
+          ? `New message from ${agentByIdFull(currentAgent)?.name || 'your agent'}`
+          : `New message from ${guestById(currentGuestClient)?.name || 'a guest'}`,
+        body: text.slice(0, 120),
+        dedupeKey: `msg:${guestId}:${sender}`,
+        recipients: sender === 'agent'
+          ? [{ role: 'client', id: guestId, view: 'client-messages' }]
+          : [{ role: 'agent', id: convoAgent, view: 'inbox' }],
+      });
+    }
     setConversations((previous) => {
-      const existing = previous.find((conversation) => conversation.guest === guestId);
+      const agentId = sender === 'agent' ? currentAgent : target.agentId || '';
+      const existing = previous.find((conversation) => (
+        (target.conversationId && conversation.id === target.conversationId)
+        || (conversation.guest === guestId && (!agentId || conversation.agentId === agentId))
+      ));
       const message = {
         id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         sender,
@@ -1197,14 +1629,19 @@ function App() {
             unread: sender === 'guest' ? (conversation.unreadAgent ?? conversation.unread ?? 0) + 1 : 0,
             unreadAgent: sender === 'guest' ? (conversation.unreadAgent ?? conversation.unread ?? 0) + 1 : 0,
             unreadGuest: sender === 'agent' ? (conversation.unreadGuest || 0) + 1 : 0,
+            listingId: conversation.listingId || target.listingId || '',
             messages: [...conversation.messages, message],
           }
           : conversation);
       }
       return [...previous, {
+        id: target.conversationId || `${encodeURIComponent(guestId)}__${encodeURIComponent(agentId)}`,
         guest: guestId,
         guestId: guestId,
-        agentId: sender === 'agent' ? currentAgent : '',
+        agentId,
+        agentName: target.agentName || agentByIdFull(agentId)?.name || '',
+        guestName: guestById(guestId)?.name || '',
+        listingId: target.listingId || '',
         unread: sender === 'guest' ? 1 : 0,
         unreadAgent: sender === 'guest' ? 1 : 0,
         unreadGuest: sender === 'agent' ? 1 : 0,
@@ -1274,6 +1711,11 @@ function App() {
       return;
     }
 
+    const ruleProblem = checkStayRules(listing, checkIn, checkOut, dayRules);
+    if (ruleProblem) {
+      setBookingError(ruleProblem);
+      return;
+    }
     const conflicts = calendarReservations.some((reservation) => (
       reservation.listing === listingId
       && ['pending', 'confirmed'].includes(reservation.status)
@@ -1293,7 +1735,7 @@ function App() {
         in: checkIn,
         out: checkOut,
         channel: 'Direct',
-        status: 'pending',
+        status: listing.instantBook ? 'confirmed' : 'pending',
         paid: 0,
         paidStatus: 'Pending',
         dateReserved: true,
@@ -1305,13 +1747,24 @@ function App() {
         entityType: 'reservation',
         entityId: created.id,
         listingId,
-        action: 'booking-request-created',
-        details: `Client requested ${fmtDate(checkIn)} to ${fmtDate(checkOut)}`,
+        action: listing.instantBook ? 'booking-instant-confirmed' : 'booking-request-created',
+        details: `Client ${listing.instantBook ? 'instantly booked' : 'requested'} ${fmtDate(checkIn)} to ${fmtDate(checkOut)}`,
+      });
+      notify({
+        category: 'bookings',
+        title: listing.instantBook ? 'New instant booking' : 'New booking request',
+        body: `${guestById(currentGuestClient)?.name || 'A guest'} · ${listing.name} · ${fmtDate(checkIn)} to ${fmtDate(checkOut)}`,
+        recipients: [
+          { role: 'agent', id: listing.agentId, view: 'reservations' },
+          { role: 'owner', id: listing.ownerId, view: 'owner-reservations' },
+        ],
       });
       setBookingError('');
       setDrawerStack([]);
       setActiveView('client-booking');
-      setStatusMessage(`Dates reserved for ${created.id}. The booking request is pending confirmation.`);
+      setStatusMessage(listing.instantBook
+        ? `Booked! ${created.id} is confirmed for ${listing.name}.`
+        : `Dates reserved for ${created.id}. The booking request is pending confirmation.`);
     } catch (error) {
       setBookingError(error.message);
     } finally {
@@ -1330,11 +1783,13 @@ function App() {
     const listing = listingById(listingId);
     const canManage = listing && (
       (currentRole === 'owner' && listing.ownerId === currentOwner)
-      || (currentRole === 'agent' && listing.agentId === currentAgent)
+      || (currentRole === 'agent' && listing.agentId === currentAgent && !listing.ownerId)
     );
 
     if (!canManage) {
-      setBookingError('You can only reserve dates on listings you manage.');
+      setBookingError(listing?.ownerId && currentRole === 'agent'
+        ? 'Only the owner can reserve dates on this property. Send them a hold request instead.'
+        : 'You can only reserve dates on listings you manage.');
       return;
     }
     if (!checkIn || !checkOut || checkIn >= checkOut || checkIn < new Date().toISOString().slice(0, 10)) {
@@ -1419,6 +1874,15 @@ function App() {
         action: `booking-request-${decision}`,
         details: `Agent ${decision} booking request for ${fmtDate(updated.in)} to ${fmtDate(updated.out)}`,
       });
+      notify({
+        category: 'bookings',
+        title: `Booking request ${action}`,
+        body: `${listing?.name || 'The listing'} · ${fmtDate(updated.in)} to ${fmtDate(updated.out)}`,
+        recipients: [
+          { role: 'client', id: updated.guest, view: 'client-booking' },
+          { role: 'owner', id: listing?.ownerId, view: 'owner-reservations' },
+        ],
+      });
       setStatusMessage(`Request ${updated.id} ${action}. The client has been notified.`);
       return updated;
     } catch (error) {
@@ -1487,6 +1951,18 @@ function App() {
         ? `Client requested cancellation of ${fmtDate(reservation.in)} to ${fmtDate(reservation.out)}`
         : `Client requested date change to ${fmtDate(action.in)} to ${fmtDate(action.out)}`,
     });
+    {
+      const requested = listingById(reservation.listing);
+      notify({
+        category: 'bookings',
+        title: action.type === 'cancellation' ? 'Cancellation requested' : 'Date change requested',
+        body: `${guestById(currentGuestClient)?.name || 'A guest'} · ${requested?.name || 'a listing'}`,
+        recipients: [
+          { role: 'agent', id: requested?.agentId, view: 'reservations' },
+          { role: 'owner', id: requested?.ownerId, view: 'owner-reservations' },
+        ],
+      });
+    }
     return true;
   };
 
@@ -1556,6 +2032,15 @@ function App() {
         ? `Agent ${decision} cancellation request`
         : `Agent ${decision} date change request: ${fmtDate(action.in)} to ${fmtDate(action.out)}`,
     });
+    notify({
+      category: 'bookings',
+      title: action.type === 'cancellation' ? `Cancellation ${result}` : `Date change ${result}`,
+      body: `${listing?.name || 'The listing'} · ${dates}`,
+      recipients: [
+        { role: 'client', id: reservation.guest, view: 'client-booking' },
+        { role: 'owner', id: listing?.ownerId, view: 'owner-reservations' },
+      ],
+    });
     setStatusMessage(`Client request for ${reservation.id} ${decision}. The client has been notified.`);
     return true;
   };
@@ -1610,114 +2095,181 @@ function App() {
     document.body.setAttribute('data-role', currentRole);
   }, [currentRole]);
 
-  const renderCalendarGrid = (gridElId, listingsSubset, opts = {}) => {
-    const mode = opts.mode || 'agent';
-    const calendarStartDate = opts.startDate || calendarStart;
-    const calendarDays = Array.from({ length: CAL_DAYS }, (_, i) => {
-      const d = new Date(calendarStartDate);
-      d.setDate(d.getDate() + i);
-      const isToday = d.toDateString() === new Date().toDateString();
-      return { date: d, isToday };
-    });
+  // ——— Calendar: what each bar says, and who may open it, is decided here for every role ———
+  const describeCalendarBar = (r, listing, mode) => {
+    const isMine = mode === 'client' && r.guest === currentGuestClient;
+    const isCancelled = r.status === 'cancelled';
+    const isMaintenance = Boolean(r.maintenanceBlock);
+    const isDayBlock = Boolean(r.dayBlock);
+    // An agent who is only *connected* to an owner (not managing the listing) sees bookings, never guests.
+    const viewOnly = mode === 'agent' && listing.agentId !== currentAgent;
+    const offlineBy = r.offlineBooking
+      ? r.bookedByRole === 'owner'
+        ? ownerByIdFull(r.bookedById)?.name || 'owner'
+        : agentByIdFull(r.bookedById)?.name || 'agent'
+      : '';
+    let label;
+    if (isDayBlock) label = mode === 'client' ? 'Unavailable' : 'Blocked';
+    else if (isMaintenance) label = 'Maintenance';
+    else if (isCancelled) label = 'Cancelled';
+    else if (mode === 'client') label = isMine ? (r.status === 'pending' ? 'Your request · pending' : 'Your stay') : 'Reserved';
+    else if (viewOnly) label = 'Booked';
+    else if (r.offlineBooking) label = `Offline hold · ${offlineBy}`;
+    else label = guestByIdFull(r.guest)?.name || r.guestName || 'Guest';
 
-    const cells = [];
-    cells.push(<div key="corner" className="cal-corner" />);
-    calendarDays.forEach((day, idx) => {
-      cells.push(
-      <div
-        key={`head-${idx}`}
-        className={`cal-day-head${day.isToday ? ' today' : ''}${day.date.getDate() === 1 || idx === 0 ? ' month-start' : ''}`}
-        title={day.date.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}
-      >
-        <span className="dow">{day.date.toLocaleDateString('en-US', { weekday: 'short' })}</span>
-        <span className="cal-day-number">{day.date.getDate()}</span>
-        {(day.date.getDate() === 1 || idx === 0) && <span className="cal-month-label">{day.date.toLocaleDateString('en-US', { month: 'short' })}</span>}
-      </div>
-      );
-    });
+    let background;
+    if (isDayBlock) background = 'var(--ink-faint)';
+    else if (isMaintenance) background = 'var(--danger)';
+    else if (isCancelled) background = 'var(--ink-faint)';
+    else if (mode === 'client') background = isMine ? 'var(--teal)' : '#9ca3af';
+    else if (r.offlineBooking) background = 'var(--warning)';
+    else background = CHANNEL_COLOR[r.channel] || '#2C5F58';
 
-    listingsSubset.forEach((listing) => {
-      cells.push(
-        <div key={`label-${listing.id}`} className="cal-row-label">
-          <span>{listing.name}</span>
-          <small>{listing.type}</small>
-        </div>,
-      );
-      const trackCells = [];
-      for (let i = 0; i < CAL_DAYS; i += 1) trackCells.push(<div key={`${listing.id}-cell-${i}`} className="cal-cell" />);
-      cells.push(
-        <div key={`track-${listing.id}`} className="cal-track">
-          {trackCells}
-          {calendarReservations.filter((r) => {
-            if (r.listing !== listing.id) return false;
-            if (opts.status === 'rejected') return r.status === 'rejected';
-            if (r.status === 'rejected') return false;
-            if (opts.status === 'pending') return r.status === 'pending';
-            if (opts.status === 'confirmed') return r.status === 'confirmed' && !r.offlineBooking && !r.maintenanceBlock;
-            if (opts.status === 'offline') return r.offlineBooking;
-            if (opts.status === 'maintenance') return r.maintenanceBlock;
-            if (opts.status === 'cancelled') return r.status === 'cancelled';
-            return true;
-          }).map((r) => {
-            const s = Math.round((new Date(`${r.in}T00:00:00`).getTime() - calendarStartDate.getTime()) / (1000 * 60 * 60 * 24));
-            const e = Math.round((new Date(`${r.out}T00:00:00`).getTime() - calendarStartDate.getTime()) / (1000 * 60 * 60 * 24));
-            const startCol = Math.max(1, s + 1);
-            const endCol = Math.min(CAL_DAYS + 1, e + 1);
-            if (endCol <= 1 || startCol > CAL_DAYS) return null;
-            const isMine = mode === 'client' && r.guest === currentGuestClient;
-            const isCancelled = r.status === 'cancelled';
-            const isMaintenance = Boolean(r.maintenanceBlock);
-            const offlineBy = r.offlineBooking
-              ? r.bookedByRole === 'owner'
-                ? ownerById(r.bookedById)?.name || 'owner'
-                : agentById(r.bookedById)?.name || 'agent'
-              : '';
-            const label = isMaintenance
-              ? 'Maintenance'
-              : isCancelled
-              ? 'Cancelled'
-              : mode === 'client'
-                ? (isMine ? (r.status === 'pending' ? 'Your request · pending' : 'Your stay') : 'Reserved')
-                : r.offlineBooking
-                  ? `Offline hold · ${offlineBy}`
-                  : guestById(r.guest)?.name || 'Guest';
-            const bg = isMaintenance
-              ? 'var(--danger)'
-              : isCancelled
-              ? 'var(--ink-faint)'
-              : mode === 'client'
-                ? (isMine ? 'var(--teal)' : '#9ca3af')
-                : r.offlineBooking
-                  ? 'var(--warning)'
-                  : CHANNEL_COLOR[r.channel] || '#2C5F58';
-            const clickable = mode !== 'client';
-            return (
-              <button
-                key={`${listing.id}-${r.id}`}
-                className={`cal-bar${r.status === 'pending' ? ' pending' : ''}${isCancelled ? ' cancelled' : ''}${mode === 'client' && isMine ? ' client-stay-bar' : ''}${isMaintenance ? ' maintenance-bar' : ''}${r.offlineBooking ? ' offline-bar' : ''}`}
-                style={{ gridColumn: `${startCol}/${endCol}`, background: bg, cursor: clickable ? 'pointer' : 'default' }}
-                onClick={clickable ? () => (isMaintenance ? openMaintenanceBlock(r.id) : openReservation(r.id)) : undefined}
-                type="button"
-                aria-label={`${label}, ${listing.name}, ${fmtDate(r.in)} to ${fmtDate(r.out)}, ${r.status}`}
-                title={`${label} · ${r.status === 'pending' ? 'Reserved pending confirmation' : r.status}`}
-              >
-                {label}
-                {mode !== 'client' && <span className="ch">· {isMaintenance ? r.reason : r.channel}</span>}
-                {r.status === 'pending' && !(mode === 'client' && isMine) && <span className="ch">· Pending</span>}
-              </button>
-            );
-          })}
-        </div>
-      );
-    });
-
-    return (
-      <div id={gridElId} className="cal-grid" style={{ gridTemplateRows: `44px repeat(${listingsSubset.length}, 70px)`, '--days': CAL_DAYS }}>
-        {cells}
-      </div>
-    );
+    const sub = mode === 'client' || viewOnly
+      ? ''
+      : [isMaintenance || isDayBlock ? r.reason : r.channel, r.status === 'pending' ? 'Pending' : ''].filter(Boolean).join(' · ');
+    const classes = [
+      r.status === 'pending' ? 'pending' : '',
+      isCancelled ? 'cancelled' : '',
+      mode === 'client' && isMine ? 'client-stay-bar' : '',
+      isMaintenance ? 'maintenance-bar' : '',
+      isDayBlock ? 'day-block-bar' : '',
+      r.offlineBooking ? 'offline-bar' : '',
+    ].filter(Boolean).join(' ');
+    return {
+      label,
+      sub,
+      background,
+      className: classes,
+      clickable: mode !== 'client' && !viewOnly && !isDayBlock,
+      aria: `${label}, ${listing.name}, ${fmtDate(r.in)} to ${fmtDate(r.out)}, ${r.status}`,
+      title: `${label} · ${r.status === 'pending' ? 'Reserved pending confirmation' : r.status}`,
+    };
+  };
+  const openCalendarBar = (r) => {
+    if (r.dayBlock) return null;
+    return r.maintenanceBlock ? openMaintenanceBlock(r.id) : openReservation(r.id);
   };
 
+  // ——— Day-level rules: block, price, minimum stay, seasons ———
+  const canEditDays = (listing) => Boolean(listing) && (
+    (currentRole === 'owner' && listing.ownerId === currentOwner)
+    || (currentRole === 'agent' && listing.agentId === currentAgent)
+  );
+
+  const applyDayRule = (listingId, action, payload) => {
+    const listing = listingById(listingId);
+    if (!canEditDays(listing)) return 'Only the owner or managing agent can change these dates.';
+    const today = new Date().toISOString().slice(0, 10);
+    const kind = { block: 'block', unblock: 'block', price: 'rate', minstay: 'minstay', reset: 'block' }[action];
+    const problem = validateRuleInput({ ...payload, kind });
+    if (problem) return problem;
+    if (payload.in < today) return 'Choose dates from today onwards.';
+    if (action === 'block') {
+      const clash = calendarReservations.some((item) => (
+        item.listing === listingId && !item.dayBlock && ['pending', 'confirmed'].includes(item.status)
+        && payload.in < item.out && payload.out > item.in
+      ));
+      if (clash) return 'Those dates already have a booking or hold. Choose dates that are free to block.';
+    }
+    setDayRules((previous) => applyRuleAction(previous, listingId, action, payload));
+    const summary = {
+      block: `Blocked ${fmtDate(payload.in)} to ${fmtDate(payload.out)}`,
+      unblock: `Opened ${fmtDate(payload.in)} to ${fmtDate(payload.out)} for booking`,
+      price: `Nightly price $${Number(payload.rate)} for ${fmtDate(payload.in)} to ${fmtDate(payload.out)}${payload.season ? ` (${payload.season})` : ''}`,
+      minstay: `${payload.minNights}-night minimum for check-ins ${fmtDate(payload.in)} to ${fmtDate(payload.out)}${payload.season ? ` (${payload.season})` : ''}`,
+      reset: `Reset ${fmtDate(payload.in)} to ${fmtDate(payload.out)} to the standard rate and rules`,
+    }[action];
+    recordAudit({
+      entityType: 'listing', entityId: listingId, listingId, action: 'day-rules-updated', details: summary,
+    });
+    notifyAgentsOfListingChange(listing, [{
+      field: 'calendar', label: 'Calendar', from: null, to: null, summary,
+    }]);
+    return '';
+  };
+
+  const importIcalBlocks = (listingId, plan, fileName) => {
+    const listing = listingById(listingId);
+    if (!canEditDays(listing)) return 'Only the owner or managing agent can import dates for this property.';
+    const count = plan.add.length + plan.update.length;
+    if (!count) return 'Nothing new to import.';
+    setDayRules((previous) => applyImport(previous, listingId, plan));
+    const summary = `Imported ${count} blocked ${count === 1 ? 'stay' : 'stays'} from ${fileName || 'a calendar file'}`;
+    recordAudit({
+      entityType: 'listing', entityId: listingId, listingId, action: 'ical-imported', details: summary,
+    });
+    notifyAgentsOfListingChange(listing, [{
+      field: 'calendar', label: 'Calendar', from: null, to: null, summary,
+    }]);
+    return `${summary}. Those dates are now blocked for guests.`;
+  };
+
+  const removeDayRule = (ruleId) => {
+    const rule = dayRules.find((item) => item.id === ruleId);
+    const listing = rule ? listingById(rule.listing) : null;
+    if (!rule || !canEditDays(listing)) return;
+    setDayRules((previous) => previous.filter((item) => item.id !== ruleId));
+    recordAudit({
+      entityType: 'listing', entityId: listing.id, listingId: listing.id, action: 'day-rule-removed', details: 'Removed a date rule',
+    });
+    notifyAgentsOfListingChange(listing, [{
+      field: 'calendar', label: 'Calendar', from: null, to: null, summary: 'A date rule was removed',
+    }]);
+  };
+
+  // ——— iCal export (works offline; guests add their stay to a phone calendar) ———
+  const guestNameFor = (id) => guestByIdFull(id)?.name || 'Guest';
+  const eventsForListing = (listing) => propertyEvents({
+    listing,
+    reservations,
+    maintenanceBlocks,
+    guestName: currentRole === 'agent' && listing.agentId !== currentAgent ? () => 'Booked' : guestNameFor,
+  });
+  const finishDownload = (events, label, calendarName) => {
+    if (!events.length) {
+      setStatusMessage('There is nothing to add to a calendar yet.');
+      return false;
+    }
+    const ok = downloadICalendar(icsFileName(label), buildICalendar(events, { name: calendarName }));
+    setStatusMessage(ok
+      ? 'Calendar file downloaded. Open it to add the dates to your phone or computer calendar.'
+      : 'Could not start the download in this browser.');
+    return ok;
+  };
+  const downloadICal = (kind, id) => {
+    const today = new Date().toISOString().slice(0, 10);
+    if (kind === 'my-stays') {
+      const events = reservations
+        .filter((item) => item.guest === currentGuestClient && ['pending', 'confirmed'].includes(item.status) && item.out >= today)
+        .map((item) => guestStayEvent(item, listingById(item.listing)));
+      return finishDownload(events, 'my-stays', 'My Clariva stays');
+    }
+    if (kind === 'reservation') {
+      const item = reservations.find((reservation) => reservation.id === id);
+      const listing = item ? listingById(item.listing) : null;
+      if (!item || !listing || (currentRole === 'client' && item.guest !== currentGuestClient)) {
+        setStatusMessage('That booking is not available to add to a calendar.');
+        return false;
+      }
+      const events = currentRole === 'client'
+        ? [guestStayEvent(item, listing)]
+        : propertyEvents({ listing, reservations: [item], maintenanceBlocks: [], guestName: guestNameFor });
+      return finishDownload(events, `${listing.name}-${item.in}`, listing.name);
+    }
+    if (kind === 'listing') {
+      const listing = listingById(id);
+      if (!listing) return false;
+      return finishDownload(eventsForListing(listing), `${listing.name}-calendar`, `${listing.name} · Clariva`);
+    }
+    return false;
+  };
+  const exportCalendar = (subset) => {
+    if (currentRole === 'client') return downloadICal('my-stays');
+    const events = subset.flatMap((listing) => eventsForListing(listing));
+    const label = subset.length === 1 ? `${subset[0].name}-calendar` : 'clariva-calendar';
+    return finishDownload(events, label, subset.length === 1 ? `${subset[0].name} · Clariva` : 'Clariva properties');
+  };
   const openMaintenanceBlock = (id) => {
     setDrawerStack((stack) => [...stack, { type: 'maintenance-detail', id }]);
   };
@@ -1773,6 +2325,10 @@ function App() {
       ownerId: src.ownerId || null,
       ownerName: src.ownerName || '',
       agentId: src.agentId,
+      cleaningFee: src.cleaningFee || 0,
+      minNights: src.minNights || 1,
+      cancellationPolicy: src.cancellationPolicy || 'flexible',
+      instantBook: Boolean(src.instantBook),
     } : {
       id: `L${Date.now().toString(36)}`,
       name: '',
@@ -1784,7 +2340,8 @@ function App() {
       guestGuide: { checkIn: '', checkOut: '', wifiName: '', wifiPassword: '', instructions: '', houseRules: '', localTips: '' },
       ownerId: currentRole === 'owner' ? currentOwner : null,
       ownerName: '',
-      agentId: currentRole === 'agent' ? currentAgent : (ownerAgents[0]?.id || AGENTS[0].id),
+      agentId: currentRole === 'agent' ? currentAgent : '',
+      ...(currentRole === 'agent' ? newListingDefaults(agentSettings, currentAgent) : {}),
     };
     setEditDraft(draft);
     setEditGalleryIndex(0);
@@ -1862,8 +2419,20 @@ function App() {
       return;
     }
 
+    const settings = readBookingSettings({
+      cleaningFee: document.getElementById('edit-cleaning-fee')?.value,
+      minNights: document.getElementById('edit-min-nights')?.value,
+      cancellationPolicy: document.getElementById('edit-cancellation')?.value,
+      instantBook: document.getElementById('edit-instant-book')?.checked,
+    });
+    if (settings.error) {
+      setStatusMessage(settings.error);
+      return;
+    }
+
     let nextDraft = {
       ...editDraft,
+      ...settings.value,
       name,
       type: document.getElementById('edit-type')?.value?.trim() || 'Property',
       rate,
@@ -1912,7 +2481,15 @@ function App() {
 
     const existing = listings.find((l) => l.id === nextDraft.id);
     if (existing) {
-      setListings((prev) => prev.map((l) => (l.id === nextDraft.id ? { ...l, ...nextDraft } : l)));
+      const merged = { ...existing, ...nextDraft };
+      setListings((prev) => prev.map((l) => (l.id === nextDraft.id ? merged : l)));
+      const changes = diffListing(existing, merged);
+      if (changes.length) {
+        recordAudit({
+          entityType: 'listing', entityId: merged.id, listingId: merged.id, action: 'listing-updated', details: summarizeChanges(changes),
+        });
+        notifyAgentsOfListingChange(merged, changes);
+      }
     } else {
       setListings((prev) => [...prev, { ...nextDraft }]);
       if (activeView === 'profile' && profileTarget && ['agent', 'owner'].includes(profileTarget.role)) {
@@ -1927,11 +2504,15 @@ function App() {
     setDrawerStack([]);
   };
 
+  // ——— Notices (owner ↔ agent) and auto updates ———
+  const nextNoticeId = () => `N${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
   const sendOwnerNotice = (eventOrPayload) => {
     let target = 'all';
     let text = '';
     let requestType = 'general';
     let listingId = null;
+    let urgent = false;
 
     if (eventOrPayload && typeof eventOrPayload.preventDefault === 'function') {
       eventOrPayload.preventDefault();
@@ -1945,6 +2526,7 @@ function App() {
       text = String(eventOrPayload.text || '').trim();
       requestType = String(eventOrPayload.requestType || 'general');
       listingId = eventOrPayload.listingId || null;
+      urgent = Boolean(eventOrPayload.urgent);
     }
 
     if (!text) {
@@ -1956,19 +2538,24 @@ function App() {
       return false;
     }
 
-    const noticeId = `N${Date.now()}`;
-    const typePrefix = requestType !== 'general' ? `[${requestType.replace('_', ' ')}] ` : '';
-
+    const createdAt = new Date().toISOString();
     setNotices((prev) => [
       ...prev,
       {
-        id: noticeId,
+        id: nextNoticeId(),
         ownerId: currentOwner,
         agentId: target,
-        date: new Date().toISOString().slice(0, 10),
-        text: `${typePrefix}${text}`,
+        date: createdAt.slice(0, 10),
+        createdAt,
+        text,
         requestType,
         listingId,
+        fromRole: 'owner',
+        kind: 'note',
+        status: 'open',
+        readByAgent: false,
+        urgent,
+        replies: [],
       },
     ]);
 
@@ -1976,7 +2563,311 @@ function App() {
     return true;
   };
 
-  const currentStaffMember = fieldStaffByIdFull(currentStaff);
+  const updateNotice = (id, patch) => setNotices((prev) => prev.map((notice) => (notice.id === id ? { ...notice, ...patch } : notice)));
+
+  const markNoticesRead = (ids) => {
+    const set = new Set(ids);
+    setNotices((prev) => prev.map((notice) => (set.has(notice.id)
+      ? { ...notice, readByAgent: true, status: notice.status === 'open' && notice.kind !== 'listing-change' ? 'seen' : notice.status }
+      : notice)));
+  };
+
+  const replyNotice = (id, text) => {
+    const body = String(text || '').trim().slice(0, 1000);
+    if (!body) return;
+    const fromRole = currentRole === 'agent' ? 'agent' : 'owner';
+    const reply = {
+      id: `R${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      fromRole,
+      fromId: fromRole === 'agent' ? currentAgent : currentOwner,
+      text: body,
+      at: new Date().toISOString(),
+    };
+    setNotices((prev) => prev.map((notice) => {
+      if (notice.id !== id) return notice;
+      const replies = [...(notice.replies || []), reply];
+      if (fromRole === 'agent') {
+        return { ...notice, replies, readByAgent: true, status: notice.status === 'open' ? 'seen' : notice.status };
+      }
+      return { ...notice, replies, readByAgent: false, status: notice.status === 'done' ? 'open' : notice.status };
+    }));
+  };
+
+  /**
+   * Auto jobs: when an owner changes a listing, every agent connected to that owner (and the
+   * managing agent) gets an automatic notice that says exactly what changed.
+   */
+  const notifyAgentsOfListingChange = (listing, changes) => {
+    if (currentRole !== 'owner' || !listing?.ownerId || !changes.length) return;
+    const ownSubagentIds = new Set((subagents || []).filter((item) => item.linkedOwnerId === listing.ownerId).map((item) => item.id));
+    const targets = agentsToNotify({ listing, links: agentLinks, listings }).filter((agentId) => !ownSubagentIds.has(agentId));
+    if (!targets.length) return;
+    const ownerName = ownerByIdFull(listing.ownerId)?.name || 'The owner';
+    const createdAt = new Date().toISOString();
+    notify({
+      category: 'calendar',
+      title: `${listing.name} was updated`,
+      body: changes[0]?.summary || `${ownerName} changed this property`,
+      recipients: targets.map((agentId) => ({ role: 'agent', id: agentId, view: 'agent-notices' })),
+    });
+    setNotices((prev) => [
+      ...prev,
+      ...targets.map((agentId) => ({
+        id: nextNoticeId(),
+        ownerId: listing.ownerId,
+        agentId,
+        date: createdAt.slice(0, 10),
+        createdAt,
+        text: `${ownerName} updated ${listing.name}.`,
+        requestType: 'general',
+        listingId: listing.id,
+        fromRole: 'system',
+        kind: 'listing-change',
+        status: 'seen',
+        readByAgent: false,
+        urgent: false,
+        replies: [],
+        changes,
+      })),
+    ]);
+  };
+
+  // ——— Agent directory: manage requests ———
+  const ensureOwnSubagent = () => {
+    const existing = (subagents || []).find((item) => item.linkedOwnerId === currentOwner);
+    if (existing) return existing;
+    const record = {
+      id: `SA-${currentOwner}-${Date.now().toString(36)}`,
+      name: ownerByIdFull(currentOwner)?.name || 'My sub-agent',
+      role: 'Sub-agent',
+      isSubagent: true,
+      linkedOwnerId: currentOwner,
+      email: null,
+      createdAt: new Date().toISOString(),
+    };
+    setSubagents((prev) => [...(prev || []), record]);
+    return record;
+  };
+
+  const requestAgentManagement = ({ agentId, listingIds, message }) => {
+    if (currentRole !== 'owner') return false;
+    const agent = agentByIdFull(agentId);
+    const ids = (listingIds || []).filter((id) => ownerListings.some((listing) => listing.id === id));
+    if (!agent || !ids.length) {
+      setStatusMessage('Choose an agent and at least one of your properties.');
+      return false;
+    }
+    setAgentLinks((prev) => [...prev, buildLinkRequest({ ownerId: currentOwner, agentId, listingIds: ids, message })]);
+    notify({
+      category: 'team',
+      title: 'New management request',
+      body: `${ownerByIdFull(currentOwner)?.name || 'An owner'} asked you to manage ${ids.length} ${ids.length === 1 ? 'property' : 'properties'}`,
+      recipients: [{ role: 'agent', id: agentId, view: 'agent-owner-hub' }],
+    });
+    setStatusMessage(`Request sent to ${agent.name}. You will see their answer under Your requests.`);
+    return true;
+  };
+
+  const cancelAgentLink = (linkId) => {
+    setAgentLinks((prev) => prev.map((link) => (
+      link.id === linkId && link.ownerId === currentOwner && link.status === 'pending'
+        ? { ...link, status: 'ended', respondedAt: new Date().toISOString() }
+        : link
+    )));
+    setStatusMessage('Request cancelled.');
+  };
+
+  const assignToOwnSubagent = (listingIds) => {
+    const ids = (listingIds || []).filter((id) => ownerListings.some((listing) => listing.id === id));
+    if (!ids.length) {
+      setStatusMessage('Choose at least one of your properties.');
+      return false;
+    }
+    const subagent = ensureOwnSubagent();
+    setListings((prev) => prev.map((listing) => (ids.includes(listing.id) && listing.ownerId === currentOwner ? { ...listing, agentId: subagent.id } : listing)));
+    setAgentLinks((prev) => prev.map((link) => (
+      link.ownerId === currentOwner && link.status === 'pending' && link.listingIds.some((id) => ids.includes(id))
+        ? { ...link, status: 'ended', respondedAt: new Date().toISOString() }
+        : link
+    )));
+    ids.forEach((id) => recordAudit({
+      entityType: 'listing', entityId: id, listingId: id, action: 'agent-assigned', details: `${subagent.name} (sub-agent) now manages this listing`,
+    }));
+    setStatusMessage(`Your sub-agent now manages ${ids.length} ${ids.length === 1 ? 'property' : 'properties'}. Use “Operate as Subagent” to run them.`);
+    return true;
+  };
+
+  const respondToAgentLink = (linkId, accept) => {
+    const link = agentLinks.find((item) => item.id === linkId);
+    if (!link || link.agentId !== currentAgent || link.status !== 'pending') return false;
+    const respondedAt = new Date().toISOString();
+    const ownerName = ownerByIdFull(link.ownerId)?.name || 'the owner';
+    if (accept) {
+      setListings((prev) => prev.map((listing) => (
+        link.listingIds.includes(listing.id) && listing.ownerId === link.ownerId ? { ...listing, agentId: link.agentId } : listing
+      )));
+      link.listingIds.forEach((id) => recordAudit({
+        entityType: 'listing', entityId: id, listingId: id, action: 'agent-assigned', details: `${agentByIdFull(link.agentId)?.name || 'An agent'} now manages this listing`,
+      }));
+    }
+    setAgentLinks((prev) => prev.map((item) => {
+      if (item.id === linkId) return { ...item, status: accept ? 'active' : 'declined', respondedAt };
+      const overlaps = accept && item.status === 'pending' && item.ownerId === link.ownerId && item.listingIds.some((id) => link.listingIds.includes(id));
+      return overlaps ? { ...item, status: 'ended', respondedAt } : item;
+    }));
+    notify({
+      category: 'team',
+      title: accept ? 'Agent accepted your request' : 'Agent declined your request',
+      body: `${agentByIdFull(link.agentId)?.name || 'The agent'} · ${link.listingIds.map((id) => listingById(id)?.name || id).join(', ')}`,
+      recipients: [{ role: 'owner', id: link.ownerId, view: 'owner-agent-hub' }],
+    });
+    setStatusMessage(accept
+      ? `You now manage ${link.listingIds.map((id) => listingById(id)?.name || id).join(', ')} for ${ownerName}.`
+      : `Request from ${ownerName} declined.`);
+    return true;
+  };
+
+  // ——— Hold requests: an agent asks the owner to hold dates ———
+  const openHoldRequest = (listingId) => {
+    setBookingError('');
+    setDrawerStack((stack) => [...stack, { type: 'hold-request', id: listingId }]);
+  };
+
+  const submitHoldRequest = (event, listingId) => {
+    event.preventDefault();
+    const formData = new FormData(event.currentTarget);
+    const checkIn = String(formData.get('check-in') || '');
+    const checkOut = String(formData.get('check-out') || '');
+    const note = String(formData.get('hold-note') || '').trim();
+    const listing = listingById(listingId);
+    if (!listing || currentRole !== 'agent' || listing.agentId !== currentAgent || !listing.ownerId) {
+      setBookingError('You can only request holds on owner properties you manage.');
+      return null;
+    }
+    if (!checkIn || !checkOut || checkIn >= checkOut || checkIn < new Date().toISOString().slice(0, 10)) {
+      setBookingError('Choose valid future check-in and check-out dates.');
+      return null;
+    }
+    if (note.length > 500) {
+      setBookingError('Notes must be 500 characters or fewer.');
+      return null;
+    }
+    const conflict = findDateConflict({
+      listingId, in: checkIn, out: checkOut, reservations: calendarReservations, holds: holdRequests,
+    });
+    if (conflict) {
+      setBookingError(conflict.kind === 'hold'
+        ? 'A hold request for those dates is already waiting for the owner.'
+        : 'Those dates overlap an existing booking or blocked period. Choose another date range.');
+      return null;
+    }
+    const hold = buildHoldRequest({ listing, agentId: currentAgent, in: checkIn, out: checkOut, note });
+    setHoldRequests((prev) => [...prev, hold]);
+    notify({
+      category: 'calendar',
+      title: 'Hold requested',
+      body: `${listing.name} · ${fmtDate(checkIn)} to ${fmtDate(checkOut)}`,
+      recipients: [{ role: 'owner', id: listing.ownerId, view: 'owner-holds' }],
+    });
+    recordAudit({
+      entityType: 'listing', entityId: listing.id, listingId: listing.id, action: 'hold-requested',
+      details: `Hold requested for ${fmtDate(checkIn)} to ${fmtDate(checkOut)}`,
+    });
+    setBookingError('');
+    setDrawerStack((stack) => stack.slice(0, -1));
+    setStatusMessage(`Hold request sent to ${ownerByIdFull(listing.ownerId)?.name || 'the owner'}. Nothing is blocked until they approve.`);
+    return hold;
+  };
+
+  const cancelHoldRequest = (holdId) => {
+    setHoldRequests((prev) => prev.map((hold) => (
+      hold.id === holdId && hold.agentId === currentAgent && hold.status === 'pending'
+        ? { ...hold, status: 'cancelled', respondedAt: new Date().toISOString() }
+        : hold
+    )));
+  };
+
+  const respondToHold = async (holdId, approve, responseNote = '') => {
+    const hold = holdRequests.find((item) => item.id === holdId);
+    if (!hold || hold.ownerId !== currentOwner || hold.status !== 'pending') return false;
+    const listing = listingById(hold.listingId);
+    if (!listing) return false;
+    const respondedAt = new Date().toISOString();
+    let reservationId = null;
+    if (approve) {
+      const conflict = findDateConflict({
+        listingId: hold.listingId, in: hold.in, out: hold.out, reservations: calendarReservations, holds: [],
+      });
+      if (conflict) {
+        setStatusMessage('Those dates are no longer free, so the hold could not be approved. Decline it or ask the agent for new dates.');
+        return false;
+      }
+      try {
+        const created = await createReservation({
+          guest: 'offline',
+          offlineGuestName: `Held for ${agentByIdFull(hold.agentId)?.name || 'agent'}`,
+          offlineBooking: true,
+          bookedByRole: 'owner',
+          bookedById: currentOwner,
+          listing: hold.listingId,
+          in: hold.in,
+          out: hold.out,
+          channel: 'Offline',
+          status: 'confirmed',
+          dateReserved: true,
+          paid: 0,
+          paidStatus: 'Offline',
+          request: hold.note || 'Hold approved by owner',
+          guestCount: 1,
+          tasks: [],
+        });
+        reservationId = created?.id || null;
+        recordAudit({
+          entityType: 'reservation', entityId: created?.id, listingId: hold.listingId, action: 'offline-reservation-created',
+          details: `Hold approved for ${fmtDate(hold.in)} to ${fmtDate(hold.out)}`,
+        });
+      } catch (error) {
+        setStatusMessage(error.message || 'Could not approve the hold.');
+        return false;
+      }
+    }
+    setHoldRequests((prev) => prev.map((item) => (
+      item.id === holdId
+        ? { ...item, status: approve ? 'approved' : 'declined', respondedAt, responseNote: String(responseNote || '').trim().slice(0, 500), reservationId }
+        : item
+    )));
+    const createdAt = respondedAt;
+    setNotices((prev) => [...prev, {
+      id: nextNoticeId(),
+      ownerId: currentOwner,
+      agentId: hold.agentId,
+      date: createdAt.slice(0, 10),
+      createdAt,
+      text: `Hold ${approve ? 'approved' : 'declined'} for ${listing.name} (${fmtDate(hold.in)} to ${fmtDate(hold.out)})${responseNote ? `: ${String(responseNote).trim()}` : '.'}`,
+      requestType: 'block_dates',
+      listingId: listing.id,
+      fromRole: 'owner',
+      kind: 'hold-update',
+      status: 'open',
+      readByAgent: false,
+      urgent: false,
+      replies: [],
+    }]);
+    notify({
+      category: 'calendar',
+      title: approve ? 'Hold approved' : 'Hold declined',
+      body: `${listing.name} · ${fmtDate(hold.in)} to ${fmtDate(hold.out)}`,
+      recipients: [{ role: 'agent', id: hold.agentId, view: 'agent-notices' }],
+    });
+    setStatusMessage(approve ? `Hold approved. ${fmtDate(hold.in)} to ${fmtDate(hold.out)} is now blocked.` : 'Hold declined. The agent has been told.');
+    return true;
+  };
+  const currentStaffMember = {
+    ...(fieldStaffByIdFull(currentStaff) || {}),
+    ...(authSession?.profile?.role === 'field' ? authSession.profile : {}),
+    id: currentStaff,
+    ...(authSession?.profile?.role === 'field' ? { uid: authSession.user.uid } : {}),
+  };
 
   const fieldTasks = useMemo(() => {
     const rows = [];
@@ -2003,8 +2894,21 @@ function App() {
 
   const fieldUnreadCount = fieldMessagesForStaff.filter((m) => !m.read).length;
 
+  // Field staff only see the homes they actually work at: jobs, owner tasks or messages assigned to them.
+  const fieldListings = useMemo(() => {
+    const ids = new Set(fieldTasks.map((task) => task.listingId));
+    ownerTasks
+      .filter((task) => task.listingId && (task.assigneeId === currentStaff || (currentStaffMember?.uid && task.assigneeUid === currentStaffMember.uid)))
+      .forEach((task) => ids.add(task.listingId));
+    fieldMessagesForStaff.forEach((message) => { if (message.listingId && message.toStaffId === currentStaff) ids.add(message.listingId); });
+    fieldLinks
+      .filter((link) => link.staffId === currentStaff)
+      .forEach((link) => listingsForLink(link, listings).forEach((listing) => ids.add(listing.id)));
+    return listings.filter((listing) => ids.has(listing.id));
+  }, [currentStaff, currentStaffMember, fieldLinks, fieldMessagesForStaff, fieldTasks, listings, ownerTasks]);
+
   const assignTask = (reservationId, taskIndex, staffId) => {
-    const staff = fieldStaffById(staffId);
+    const staff = fieldStaffLookup(staffId);
     setReservations((previous) => previous.map((reservation) => {
       if (reservation.id !== reservationId) return reservation;
       return {
@@ -2020,6 +2924,12 @@ function App() {
     const task = res?.tasks?.[taskIndex];
     const listing = res ? listingById(res.listing) : null;
     if (staffId && task) {
+      notify({
+        category: 'tasks',
+        title: 'New job assigned',
+        body: `${task.t}${listing ? ` · ${listing.name}` : ''}`,
+        recipients: [{ role: 'field', id: staffId, view: 'field-today' }],
+      });
       setFieldMessages((prev) => [
         {
           id: `fm-assign-${Date.now()}`,
@@ -2049,7 +2959,7 @@ function App() {
   };
 
   const completeFieldTask = (reservationId, taskIndex, note = '', proofPhotos = []) => {
-    const staff = fieldStaffById(currentStaff);
+    const staff = fieldStaffLookup(currentStaff);
     const photos = Array.isArray(proofPhotos) ? proofPhotos.slice(0, 5) : [];
     setReservations((previous) => previous.map((reservation) => {
       if (reservation.id !== reservationId) return reservation;
@@ -2142,7 +3052,7 @@ function App() {
   };
 
   const replyFieldMessage = (msgId, text) => {
-    const staff = fieldStaffById(currentStaff);
+    const staff = fieldStaffLookup(currentStaff);
     setFieldMessages((prev) => prev.map((m) => {
       if (m.id !== msgId) return m;
       const replies = [...(m.replies || []), {
@@ -2164,6 +3074,142 @@ function App() {
     return true;
   };
 
+  const sendOwnerOnsiteChatMessage = async ({ listingId, fieldId, threadId, text }) => {
+    const body = String(text || '').trim();
+    if (!body) {
+      setStatusMessage('Write a message before sending.');
+      return false;
+    }
+    const listing = listings.find((item) => item.id === listingId);
+    const field = taskAssignees.find((person) => person.id === fieldId);
+    const existingThread = ownerOnsiteThreads.find((thread) => thread.id === threadId)
+      || ownerOnsiteThreads.find((thread) => (
+        thread.listingId === listingId
+        && thread.fieldId === fieldId
+        && (currentRole !== 'owner' || thread.ownerId === currentOwner)
+      ));
+    if (currentRole === 'owner' && (!listing || listing.ownerId !== currentOwner || !field)) {
+      setStatusMessage('Choose one of your properties and a valid on-site contact.');
+      return false;
+    }
+    if (currentRole === 'field' && (!existingThread || existingThread.fieldId !== currentStaff)) {
+      setStatusMessage('Open an owner conversation before replying.');
+      return false;
+    }
+    if (currentRole === 'owner' && existingThread && (
+      existingThread.ownerId !== currentOwner
+      || existingThread.listingId !== listingId
+      || existingThread.fieldId !== fieldId
+    )) {
+      setStatusMessage('That conversation belongs to another property or owner.');
+      return false;
+    }
+    if (!['owner', 'field'].includes(currentRole)) {
+      setStatusMessage('Only owners and on-site staff can use this chat.');
+      return false;
+    }
+
+    const ownerId = existingThread?.ownerId || currentOwner;
+    const selectedField = currentRole === 'field'
+      ? {
+        id: existingThread.fieldId,
+        uid: existingThread.fieldUid,
+        name: existingThread.fieldName,
+      }
+      : field;
+    const owner = ownerByIdFull(ownerId);
+    const fieldUid = selectedField?.uid
+      || (cloudOnsiteChatEnabled ? '' : `demo-field-${selectedField?.id || fieldId}`);
+    const ownerUid = existingThread?.ownerUid
+      || (cloudOnsiteChatEnabled ? authSession?.user?.uid : `demo-owner-${ownerId}`);
+    if (!fieldUid || !ownerUid) {
+      setStatusMessage('That on-site contact is not linked to an account yet.');
+      return false;
+    }
+    const resolvedListingId = existingThread?.listingId || listingId;
+    const resolvedListing = listings.find((item) => item.id === resolvedListingId);
+    const resolvedFieldId = selectedField?.id || fieldId;
+    const resolvedFieldName = selectedField?.name || existingThread?.fieldName || 'On-site staff';
+    const resolvedOwnerName = owner?.name || existingThread?.ownerName || 'Owner';
+    const resolvedThreadId = existingThread?.id
+      || `${encodeURIComponent(resolvedListingId)}__${encodeURIComponent(ownerUid)}__${encodeURIComponent(fieldUid)}`;
+    const senderRole = currentRole;
+    const senderUid = senderRole === 'owner'
+      ? ownerUid
+      : cloudOnsiteChatEnabled
+        ? authSession?.user?.uid
+        : `demo-field-${currentStaff}`;
+    const senderId = senderRole === 'owner' ? ownerId : currentStaff;
+    const senderName = senderRole === 'owner' ? resolvedOwnerName : currentStaffMember?.name || 'On-site staff';
+
+    try {
+      if (cloudOnsiteChatEnabled) {
+        await sendCloudOwnerOnsiteMessage({
+          threadId: resolvedThreadId,
+          senderRole,
+          senderUid,
+          senderId,
+          senderName,
+          ownerUid,
+          ownerId,
+          ownerName: resolvedOwnerName,
+          fieldUid,
+          fieldId: resolvedFieldId,
+          fieldName: resolvedFieldName,
+          listingId: resolvedListingId,
+          listingName: resolvedListing?.name || existingThread?.listingName || resolvedListingId,
+          text: body,
+        });
+      } else {
+        const createdAt = new Date().toISOString();
+        const newMessage = {
+          id: `${senderUid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          senderRole,
+          senderUid,
+          senderId,
+          senderName,
+          text: body,
+          createdAt,
+        };
+        setOwnerOnsiteThreads((previous) => {
+          const current = previous.find((thread) => thread.id === resolvedThreadId);
+          const next = current
+            ? {
+              ...current,
+              messages: [...current.messages, newMessage],
+              unreadOwner: senderRole === 'owner' ? 0 : (current.unreadOwner || 0) + 1,
+              unreadField: senderRole === 'field' ? 0 : (current.unreadField || 0) + 1,
+              updatedAt: createdAt,
+            }
+            : {
+              id: resolvedThreadId,
+              ownerUid,
+              ownerId,
+              ownerName: resolvedOwnerName,
+              fieldUid,
+              fieldId: resolvedFieldId,
+              fieldName: resolvedFieldName,
+              listingId: resolvedListingId,
+              listingName: resolvedListing?.name || resolvedListingId,
+              messages: [newMessage],
+              unreadOwner: 0,
+              unreadField: 1,
+              createdAt,
+              updatedAt: createdAt,
+            };
+          return [next, ...previous.filter((thread) => thread.id !== resolvedThreadId)];
+        });
+      }
+      setStatusMessage('Message sent. Replies will appear in this property conversation.');
+      return true;
+    } catch (error) {
+      console.error('Owner/on-site message could not be sent', error);
+      setOwnerOnsiteSyncError(error.message || 'Message could not be sent.');
+      setStatusMessage(`Message could not be sent: ${error.message}`);
+      return false;
+    }
+  };
+
   const dispatchFieldMessage = ({ toStaffId, listingId, text, fromRole, fromId, fromName }) => {
     const body = String(text || '').trim();
     if (!body) {
@@ -2171,7 +3217,7 @@ function App() {
       return false;
     }
     const agent = agentById(currentAgent);
-    const staff = toStaffId && toStaffId !== 'all' ? fieldStaffById(toStaffId) : null;
+    const staff = toStaffId && toStaffId !== 'all' ? fieldStaffLookup(toStaffId) : null;
     const who = staff ? staff.name.split(' ')[0] : 'everyone on-site';
     const role = fromRole || (currentRole === 'owner' ? 'owner' : 'agent');
     const msg = {
@@ -2236,31 +3282,170 @@ function App() {
   };
   const isBookmarked = (listingId) => bookmarks.includes(listingId);
 
-  const addOwnerTask = ({ title, listingId, assigneeId, dueDate }) => {
+  const taskId = () => `ot-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const addOwnerTask = async ({ title, listingId, assigneeId, dueDate }) => {
     const listing = listingId ? listingById(listingId) : null;
-    const staff = assigneeId && assigneeId !== 'agent' ? fieldStaffById(assigneeId) : null;
+    const assignee = taskAssignees.find((person) => person.id === assigneeId);
     const task = {
-      id: `ot-${Date.now()}`,
+      id: taskId(),
       ownerId: currentOwner,
+      ownerUid: cloudTaskSyncEnabled ? authSession.user.uid : null,
       title,
       listingId: listingId || null,
       listingName: listing?.name || null,
       assigneeId: assigneeId || null,
-      assigneeName: assigneeId === 'agent' ? 'Agent' : (staff?.name || null),
+      assigneeUid: assignee?.uid || null,
+      assigneeName: assignee?.name || null,
       dueDate: dueDate || null,
       status: 'open',
       done: false,
       createdAt: new Date().toISOString(),
     };
-    setOwnerTasks((prev) => [task, ...prev]);
-    setStatusMessage('Task created.');
-    if (notifPrefs?.tasks) {
-      notifyPeople({ title: 'New owner task', body: title });
+    try {
+      if (cloudTaskSyncEnabled) {
+        await saveOwnerTask(task);
+        if (task.assigneeUid) {
+          try {
+            await createTaskNotification({
+              taskId: task.id,
+              recipientUid: task.assigneeUid,
+              title: 'New task assigned',
+              body: `${task.title}${task.listingName ? ` · ${task.listingName}` : ''}`,
+            });
+          } catch (error) {
+            console.error('Task was saved but the assignee notification failed', error);
+            setStatusMessage(`Task saved, but the assignee notification failed: ${error.message}`);
+            return task;
+          }
+        }
+      } else {
+        setOwnerTasks((prev) => [task, ...prev]);
+        if (task.assigneeId) {
+          setTaskNotifications((previous) => [{
+            id: `local-notification-${task.id}`,
+            taskId: task.id,
+            recipientUid: task.assigneeId,
+            title: 'New task assigned',
+            body: `${task.title}${task.listingName ? ` · ${task.listingName}` : ''}`,
+            read: false,
+            createdAt: task.createdAt,
+          }, ...previous]);
+        }
+      }
+      setStatusMessage(task.assigneeUid || (!cloudTaskSyncEnabled && task.assigneeId)
+        ? `Task assigned to ${task.assigneeName}.`
+        : 'Task created.');
+      return task;
+    } catch (error) {
+      console.error('Owner task could not be created', error);
+      setStatusMessage(`Task could not be created: ${error.message}`);
+      return null;
     }
   };
-  const completeOwnerTask = (id) => {
-    setOwnerTasks((prev) => prev.map((t) => t.id === id ? { ...t, done: true, status: 'done' } : t));
-    setStatusMessage('Task marked done.');
+  const updateOwnerTask = async (id, changes) => {
+    const existing = ownerTasks.find((task) => task.id === id);
+    if (!existing) return false;
+    const nextTask = { ...existing, ...changes };
+    const nextAssignee = taskAssignees.find((person) => person.id === nextTask.assigneeId);
+    if (nextTask.assigneeId === existing.assigneeId) {
+      nextTask.assigneeUid = existing.assigneeUid || null;
+      nextTask.assigneeName = existing.assigneeName || null;
+    } else {
+      nextTask.assigneeUid = nextAssignee?.uid || null;
+      nextTask.assigneeName = nextAssignee?.name || null;
+    }
+    nextTask.updatedAt = new Date().toISOString();
+    try {
+      if (cloudTaskSyncEnabled) {
+        await updateCloudOwnerTask(id, {
+          title: nextTask.title,
+          listingId: nextTask.listingId || null,
+          listingName: nextTask.listingName || null,
+          assigneeId: nextTask.assigneeId || null,
+          assigneeUid: nextTask.assigneeUid,
+          assigneeName: nextTask.assigneeName,
+          dueDate: nextTask.dueDate || null,
+          status: nextTask.status,
+          done: Boolean(nextTask.done),
+        });
+        if (nextTask.assigneeUid && nextTask.assigneeUid !== existing.assigneeUid) {
+          try {
+            await createTaskNotification({
+              taskId: id,
+              recipientUid: nextTask.assigneeUid,
+              title: 'Task assigned to you',
+              body: `${nextTask.title}${nextTask.listingName ? ` · ${nextTask.listingName}` : ''}`,
+            });
+          } catch (error) {
+            console.error('Task was updated but the assignee notification failed', error);
+            setStatusMessage(`Task updated, but the assignee notification failed: ${error.message}`);
+            return true;
+          }
+        }
+      } else {
+        setOwnerTasks((previous) => previous.map((task) => task.id === id ? nextTask : task));
+        if (nextTask.assigneeId && nextTask.assigneeId !== existing.assigneeId) {
+          setTaskNotifications((previous) => [{
+            id: `local-notification-${id}-${Date.now()}`,
+            taskId: id,
+            recipientUid: nextTask.assigneeId,
+            title: 'Task assigned to you',
+            body: `${nextTask.title}${nextTask.listingName ? ` · ${nextTask.listingName}` : ''}`,
+            read: false,
+            createdAt: nextTask.updatedAt,
+          }, ...previous]);
+        }
+      }
+      setStatusMessage('Task updated.');
+      return true;
+    } catch (error) {
+      console.error('Owner task could not be updated', error);
+      setStatusMessage(`Task could not be updated: ${error.message}`);
+      return false;
+    }
+  };
+  const completeOwnerTask = async (id) => {
+    const task = ownerTasks.find((item) => item.id === id);
+    if (!task) return false;
+    try {
+      if (cloudTaskSyncEnabled) {
+        await updateCloudOwnerTask(id, { done: true, status: 'done' });
+      } else {
+        setOwnerTasks((prev) => prev.map((t) => t.id === id ? { ...t, done: true, status: 'done' } : t));
+      }
+      setStatusMessage('Task marked done.');
+      return true;
+    } catch (error) {
+      console.error('Owner task could not be completed', error);
+      setStatusMessage(`Task could not be completed: ${error.message}`);
+      return false;
+    }
+  };
+  const removeOwnerTask = async (id) => {
+    try {
+      if (cloudTaskSyncEnabled) await deleteCloudOwnerTask(id);
+      else setOwnerTasks((prev) => prev.filter((task) => task.id !== id));
+      setStatusMessage('Task deleted.');
+      return true;
+    } catch (error) {
+      console.error('Owner task could not be deleted', error);
+      setStatusMessage(`Task could not be deleted: ${error.message}`);
+      return false;
+    }
+  };
+  const markTaskNotificationRead = async (id) => {
+    if (cloudTaskSyncEnabled) {
+      try {
+        await markCloudTaskNotificationRead(id);
+      } catch (error) {
+        console.error('Task notification could not be marked read', error);
+        setStatusMessage(`Notification could not be updated: ${error.message}`);
+      }
+    } else {
+      setTaskNotifications((previous) => previous.map((notification) => (
+        notification.id === id ? { ...notification, read: true } : notification
+      )));
+    }
   };
 
   const importListings = (rows, { mode = 'new', ownerId = null, agentId = null } = {}) => {
@@ -2332,9 +3517,188 @@ function App() {
   const pushCalendarAlert = (message) => {
     const alert = { id: `cal-${Date.now()}`, message, at: new Date().toISOString() };
     setCalendarAlerts((prev) => [alert, ...prev].slice(0, 50));
-    if (notifPrefs?.calendar) {
+    if (myNotifPrefs.calendar !== false) {
       notifyPeople({ title: 'Calendar change', body: message });
     }
+  };
+  // ——— Notifications ———
+  const me = {
+    role: currentRole,
+    id: currentRole === 'owner' ? currentOwner : currentRole === 'agent' ? currentAgent : currentRole === 'client' ? currentGuestClient : currentStaff,
+  };
+  const prefsOf = (recipient) => resolvePrefs(notifPrefsMap, recipient, notifPrefs);
+  const myNotifPrefs = prefsOf(me);
+  const setMyNotifPref = (key, value) => {
+    const k = recipientKey(me);
+    setNotifPrefsMap((previous) => ({ ...previous, [k]: { ...(previous[k] || {}), [key]: value } }));
+  };
+  // The person who caused an event is never told about it; pass actor = null to tell everyone.
+  const notify = (draft, actor = me) => {
+    setNotifications((previous) => addNotifications(previous, draft, { actor, prefsOf }).list);
+  };
+  const openNotification = (item) => {
+    setNotifications((previous) => markRead(previous, me, item.id));
+    if (item.view) go(item.view);
+  };
+  const markAllNotificationsRead = () => setNotifications((previous) => markRead(previous, me));
+  const clearReadNotifications = () => setNotifications((previous) => clearRead(previous, me));
+  const unreadNotifications = unreadCount(notifications, me);
+
+  // Browser alerts: only for new, unread notifications of the person using this tab, and only when the tab is in the background.
+  const seenNotificationsRef = useRef(null);
+  useEffect(() => {
+    if (seenNotificationsRef.current === null) {
+      seenNotificationsRef.current = new Set(notifications.map((item) => item.id));
+      return;
+    }
+    notifications.forEach((item) => {
+      if (seenNotificationsRef.current.has(item.id)) return;
+      seenNotificationsRef.current.add(item.id);
+      if (item.recipientRole !== me.role || item.recipientId !== me.id || item.readAt) return;
+      if (myNotifPrefs.desktop === false || myNotifPrefs[item.category] === false) return;
+      if (typeof Notification === 'undefined' || Notification.permission !== 'granted' || document.visibilityState !== 'hidden') return;
+      try { new Notification(item.title, { body: item.body }); } catch (error) { /* alerts are best-effort */ }
+    });
+  }, [notifications, me.role, me.id, myNotifPrefs]);
+
+  // ——— Agent reviews and settings ———
+  const canReviewAgent = (agentId) => currentRole === 'owner'
+    && Boolean(agentId) && agentByIdFull(agentId)?.linkedOwnerId !== currentOwner
+    && isConnected(currentOwner, agentId, { links: agentLinks, listings });
+
+  const saveOwnerAgentReview = (agentId, { rating, text }) => {
+    if (!canReviewAgent(agentId)) return 'You can review an agent once they manage one of your properties.';
+    const result = saveReview(agentReviews, {
+      agentId, ownerId: currentOwner, rating, text,
+    });
+    if (result.error) return result.error;
+    setAgentReviews(result.reviews);
+    notify({
+      category: 'reviews',
+      title: result.updated ? 'A review of you was updated' : 'New review from an owner',
+      body: `${ownerByIdFull(currentOwner)?.name || 'An owner'} · ${Number(rating)} out of 5 stars`,
+      recipients: [{ role: 'agent', id: agentId, view: 'agent-settings' }],
+    });
+    setStatusMessage(result.updated ? 'Your review was updated.' : 'Thanks — your review is now on their profile.');
+    return '';
+  };
+  const deleteOwnerAgentReview = (reviewId) => {
+    if (currentRole !== 'owner') return;
+    setAgentReviews((previous) => removeReview(previous, reviewId, currentOwner));
+    setStatusMessage('Your review was removed.');
+  };
+  const replyToAgentReview = (reviewId, text) => {
+    if (currentRole !== 'agent') return 'Only the reviewed agent can reply.';
+    const result = saveReply(agentReviews, reviewId, currentAgent, text);
+    if (result.error) return result.error;
+    setAgentReviews(result.reviews);
+    const replied = agentReviews.find((item) => item.id === reviewId);
+    if (replied) {
+      notify({
+        category: 'reviews',
+        title: `${agentByIdFull(currentAgent)?.name || 'Your agent'} replied to your review`,
+        body: String(text).trim().slice(0, 120),
+        recipients: [{ role: 'owner', id: replied.ownerId, view: 'owner-agent-directory' }],
+      });
+    }
+    setStatusMessage('Reply posted.');
+    return '';
+  };
+  const saveAgentListingDefaults = (values) => {
+    if (currentRole !== 'agent') return 'Only agents have listing defaults.';
+    const result = readListingDefaults(values);
+    if (result.error) return result.error;
+    setAgentSettings((previous) => ({
+      ...previous,
+      [currentAgent]: { ...(previous[currentAgent] || {}), listingDefaults: result.value },
+    }));
+    return '';
+  };
+  const saveAgentProfessionalProfile = async (values) => {
+    if (currentRole !== 'agent') return 'Only agents have a professional profile.';
+    const result = readProfessionalFields(values);
+    if (result.error) return result.error;
+    const saved = await saveProfile('agent', currentAgent, {
+      ...result.value,
+      ...(typeof values.name === 'string' && values.name.trim() ? { name: values.name.trim().slice(0, 100) } : {}),
+      ...(typeof values.bio === 'string' ? { bio: values.bio.trim().slice(0, 1000) } : {}),
+    });
+    return saved ? '' : 'Your profile could not be saved.';
+  };
+
+  // ——— Field-worker invites ———
+  const invitePrincipal = () => (currentRole === 'owner'
+    ? { role: 'owner', id: currentOwner }
+    : currentRole === 'agent' ? { role: 'agent', id: currentAgent } : null);
+
+  const createFieldInvite = ({ label, roleTitle }) => {
+    const principal = invitePrincipal();
+    if (!principal) return null;
+    const invite = createInvite({ inviterRole: principal.role, inviterId: principal.id, label, roleTitle });
+    setInvites((previous) => [...previous, invite]);
+    return invite;
+  };
+  const revokeFieldInvite = (inviteId) => {
+    const principal = invitePrincipal();
+    setInvites((previous) => previous.map((invite) => (
+      invite.id === inviteId && principal && invite.inviterRole === principal.role && invite.inviterId === principal.id && invite.status === 'pending'
+        ? { ...invite, status: 'revoked' }
+        : invite
+    )));
+    setStatusMessage('Invite cancelled. Its link no longer works.');
+  };
+  const removeFieldLink = (linkId) => {
+    const principal = invitePrincipal();
+    setFieldLinks((previous) => previous.filter((link) => !(
+      link.id === linkId && principal && link.principalRole === principal.role && link.principalId === principal.id
+    )));
+    setStatusMessage('Removed from your field team.');
+  };
+  const closeInviteLanding = () => {
+    window.history.replaceState({}, '', window.location.pathname);
+    setInviteToken(null);
+  };
+  const acceptFieldInvite = ({ mode, person, staffId }) => {
+    const invite = invites.find((item) => item.token === inviteToken);
+    if (!invite) return 'This invite link is not valid on this device.';
+    const result = acceptInvite({
+      invite, mode, person, staffId, allStaff: allFieldStaff, links: fieldLinks,
+    });
+    if (result.error) return result.error;
+    if (result.staff) setExtraStaff((previous) => [...previous, result.staff]);
+    if (result.isNewLink) setFieldLinks((previous) => [...previous, result.link]);
+    setInvites((previous) => previous.map((item) => (item.id === invite.id ? result.invite : item)));
+    setCurrentStaff(result.staffId);
+    setRole('field');
+    setDemoMode(true);
+    setAuthSession(false);
+    closeInviteLanding();
+    notify({
+      category: 'team',
+      title: 'A field worker joined your team',
+      body: result.staff?.name || fieldStaffLookup(result.staffId)?.name || 'A field worker',
+      recipients: [{ role: invite.inviterRole, id: invite.inviterId, view: invite.inviterRole === 'owner' ? 'owner-field-team' : 'agent-field-team' }],
+    }, null);
+    setStatusMessage('You joined the team. Your homes are listed under Homes.');
+    return '';
+  };
+
+  // Signed-in workspaces use the cloud link; local/demo workspaces get a link that works on this device.
+  const canShareCatalogue = ['agent', 'owner'].includes(currentRole)
+    && (!cloudWorkspaceEnabled || signedInRoleForSave === currentRole);
+  const createCatalogueShareLink = async () => {
+    if (!canShareCatalogue) {
+      throw new Error('Sign in as an owner or agent to share your catalogue.');
+    }
+    if (cloudWorkspaceEnabled) return createSharedCatalogue();
+    const result = ensureShare(
+      catalogueShares,
+      { creatorRole: currentRole, profileId: currentRole === 'owner' ? currentOwner : currentAgent },
+      listings,
+    );
+    if (result.error) throw new Error(result.error);
+    if (result.shares !== catalogueShares) setCatalogueShares(result.shares);
+    return result.token;
   };
 
   const viewContext = {
@@ -2347,10 +3711,12 @@ function App() {
     reviews,
     activeThreadGuest, agentById: agentByIdFull, agentListings, agentOwners, currentAgent,
     currentGuestClient, currentOwner, currentRole, dayIndex, fmtDate, go,
-    guestById: guestByIdFull, listingById, listings, notices, openGuest, openGuestThread,
+    guestById: guestByIdFull, listingById, listings: currentRole === 'client' ? listings.filter((listing) => listing.agentId) : listings, notices, openGuest, openGuestThread,
     openListing, openListingEditor, openReservation, ownerAgents, ownerById: ownerByIdFull,
     ownerLabel, ownerListings, ownerReservations, receivedNoticesForAgent,
     sendOwnerNotice, setActiveThreadGuest, conversations: activeConversations, sendMessage, openThread, openProfile,
+    conversationThreads, activeClientConversationId, setActiveClientConversationId,
+    activeClientMessageTarget, setActiveClientMessageTarget, startListingConversation,
     conversationSyncError,
     conversationSyncing,
     chatSyncMode: cloudChatEnabled ? 'live' : 'local',
@@ -2358,17 +3724,35 @@ function App() {
     submitStayReview,
     handleReservationDecision, requestClientReservationAction, handleClientActionDecision, isBookingSubmitting,
     noticeTarget, setNoticeTarget,
+    invites, fieldLinks, createFieldInvite, revokeFieldInvite, removeFieldLink,
+    notifications, me, openNotification, markAllNotificationsRead, clearReadNotifications, myNotifPrefs, setMyNotifPref,
+    agentReviews, saveOwnerAgentReview, deleteOwnerAgentReview, replyToAgentReview,
+    agentSettings, saveAgentListingDefaults, saveAgentProfessionalProfile, dayRules,
+    agentProfile: agentByIdFull(currentAgent),
     FIELD_STAFF: allFieldStaff, currentStaff, currentStaffMember, fieldTasks, fieldMessages: fieldMessagesForStaff,
+    onsiteStaff: cloudOnsiteChatEnabled && currentRole === 'owner' ? taskAssignees : FIELD_STAFF,
+    ownerOnsiteThreads,
+    ownerOnsiteSyncError,
+    ownerOnsiteSyncing,
+    ownerOnsiteSyncMode: cloudOnsiteChatEnabled ? 'live' : 'local',
+    sendOwnerOnsiteChatMessage,
     profileForPerson,
     saveProfile, updateProfileListings,
     completeFieldTask, assignTask, markFieldMessageRead, replyFieldMessage, dispatchFieldMessage, markAgentRepliesRead,
     fieldMessagesAll: fieldMessages, ownerJobUpdates, markOwnerJobRead, agentJobUpdates, markAgentJobRead, openWhatsAppLast, requestBrowserNotifyPermission,
     maintenanceBlocks, calendarStart, setCalendarStart,
     bookmarks, toggleBookmark, isBookmarked,
-    ownerTasks, addOwnerTask, completeOwnerTask,
+    ownerTasks, addOwnerTask, updateOwnerTask, completeOwnerTask, removeOwnerTask,
+    taskAssignees, taskNotifications, markTaskNotificationRead, taskSyncError,
+    taskSyncMode: cloudTaskSyncEnabled ? 'live' : 'local',
     notifPrefs, setNotifPrefs, importListings, shareCatalogueInChat, calendarAlerts, pushCalendarAlert,
+    shareCatalogue: createCatalogueShareLink, canShareCatalogue,
     // Subagent
     isOperatingAsSubagent, activateSubagent, returnToOwnerPortal, subagents, currentAgentRecord,
+    // Agent directory, hold requests, notices, iCal
+    agentLinks, holdRequests, agentVisibleListings, requestAgentManagement, respondToAgentLink, cancelAgentLink,
+    assignToOwnSubagent, respondToHold, cancelHoldRequest, openHoldRequest,
+    updateNotice, replyNotice, markNoticesRead, downloadICal, fieldListings,
   };
 
   const renderActivePage = () => {
@@ -2376,11 +3760,16 @@ function App() {
       return <div className="view active" role="status">Loading your workspace data from the cloud…</div>;
     }
 
-    if (activeView === 'profile') return <ProfileView context={{ profilePage, currentRole, go, openListing, openListingEditor, saveProfile, updateProfileListings }} />;
+    if (activeView === 'profile') return <ProfileView context={{
+      profilePage, currentRole, go, openListing, openListingEditor, saveProfile, updateProfileListings, currentOwner, saveOwnerAgentReview, deleteOwnerAgentReview, replyToAgentReview,
+    }} />;
+
+    if (activeView === 'notifications') return <NotificationCenter context={viewContext} />;
+    if (activeView === 'notif-settings') return <NotifSettingsView context={viewContext} />;
 
     if (currentRole === 'agent') {
       if (activeView === 'dashboard') return <DashboardView openListingEditor={openListingEditor} go={go} openGuest={openGuest} openReservation={openReservation} pendingRequests={pendingAgentRequests} listings={agentListings} reservations={reservationsForRole} conversationThreads={conversationThreads} guestById={guestById} listingById={listingById} greetingName={currentAgentRecord?.name || agentByIdFull(currentAgent)?.name || 'there'} isOperatingAsSubagent={isOperatingAsSubagent} />;
-      if (activeView === 'calendar') return <CalendarView mode="agent" listings={listings} renderCalendarGrid={renderCalendarGrid} startDate={calendarStart} onChangeStartDate={setCalendarStart} onOpenMaintenance={startMaintenanceBlock} />;
+      if (activeView === 'calendar') return <CalendarView mode="agent" listings={agentVisibleListings} reservations={calendarReservations} describeBar={describeCalendarBar} onOpenBar={openCalendarBar} startDate={calendarStart} onChangeStartDate={setCalendarStart} onOpenMaintenance={startMaintenanceBlock} ownerById={ownerByIdFull} agentById={agentByIdFull} onExportICal={exportCalendar} readOnlyListingIds={agentVisibleListings.filter((listing) => listing.agentId !== currentAgent).map((listing) => listing.id)} dayRules={dayRules} canEditDays={canEditDays} onDayRuleAction={applyDayRule} onRemoveDayRule={removeDayRule} onImportIcal={importIcalBlocks} />;
       if (activeView === 'listing-import') return <ListingImportView context={viewContext} />;
       if (activeView === 'notif-settings') return <NotifSettingsView context={viewContext} />;
       return <AgentViews view={activeView} context={viewContext} />;
@@ -2388,7 +3777,7 @@ function App() {
 
 
     if (currentRole === 'owner') {
-      if (activeView === 'owner-calendar') return <CalendarView mode="owner" listings={ownerListings} renderCalendarGrid={renderCalendarGrid} startDate={calendarStart} onChangeStartDate={setCalendarStart} onOpenMaintenance={startMaintenanceBlock} />;
+      if (activeView === 'owner-calendar') return <CalendarView mode="owner" listings={ownerListings} reservations={calendarReservations} describeBar={describeCalendarBar} onOpenBar={openCalendarBar} startDate={calendarStart} onChangeStartDate={setCalendarStart} onOpenMaintenance={startMaintenanceBlock} ownerById={ownerByIdFull} agentById={agentByIdFull} onExportICal={exportCalendar} dayRules={dayRules} canEditDays={canEditDays} onDayRuleAction={applyDayRule} onRemoveDayRule={removeDayRule} onImportIcal={importIcalBlocks} />;
       if (activeView === 'listing-import') return <ListingImportView context={viewContext} />;
       if (activeView === 'notif-settings') return <NotifSettingsView context={viewContext} />;
       return <OwnerViews view={activeView} context={viewContext} />;
@@ -2399,7 +3788,7 @@ function App() {
       return <FieldViews view={activeView} context={viewContext} />;
     }
 
-if (activeView === 'client-calendar') return <CalendarView mode="client" listings={listings} renderCalendarGrid={renderCalendarGrid} startDate={calendarStart} onChangeStartDate={setCalendarStart} />;
+if (activeView === 'client-calendar') return <CalendarView mode="client" listings={listings.filter((listing) => listing.agentId)} reservations={calendarReservations} describeBar={describeCalendarBar} onOpenBar={openCalendarBar} startDate={calendarStart} onChangeStartDate={setCalendarStart} ownerById={ownerByIdFull} agentById={agentByIdFull} onExportICal={exportCalendar} exportLabel="Add my stays to calendar (.ics)" dayRules={dayRules} />;
     if (activeView === 'notif-settings') return <NotifSettingsView context={viewContext} />;
     return <ClientViews view={activeView} context={viewContext} />;
   };
@@ -2417,6 +3806,9 @@ if (activeView === 'client-calendar') return <CalendarView mode="client" listing
       if (item.view === 'reservations' || item.view === 'owner-reservations') {
         return { ...item, badge: reservationBadgeCount || undefined };
       }
+      if (item.view === 'agent-notices') return { ...item, badge: unreadNoticeCount || undefined };
+      if (item.view === 'agent-owner-hub') return { ...item, badge: pendingLinkCountForAgent || undefined };
+      if (item.view === 'owner-holds') return { ...item, badge: pendingHoldCountForOwner || undefined };
       if (item.view === 'client-notifications') {
         return { ...item, badge: clientNotificationBadgeCount || undefined };
       }
@@ -2469,6 +3861,33 @@ if (activeView === 'client-calendar') return <CalendarView mode="client" listing
   }));
 
   // Auth gate — show login until signed in or user chooses demo/offline
+  if (sharedCatalogueToken) {
+    return (
+      <SharedCataloguePage
+        loading={localSharedCatalogue ? false : sharedCatalogueLoading}
+        error={localSharedCatalogue ? '' : sharedCatalogueError}
+        catalogue={localSharedCatalogue || sharedCatalogue}
+        bookmarks={bookmarks}
+        toggleBookmark={toggleBookmark}
+        isBookmarked={isBookmarked}
+      />
+    );
+  }
+  if (inviteToken) {
+    const invite = invites.find((item) => item.token === inviteToken) || null;
+    const inviterName = invite
+      ? (invite.inviterRole === 'owner' ? ownerByIdFull(invite.inviterId) : agentByIdFull(invite.inviterId))?.name || 'your host'
+      : '';
+    return (
+      <InviteLanding
+        invite={invite}
+        inviterName={inviterName}
+        staff={allFieldStaff}
+        onAccept={acceptFieldInvite}
+        onClose={closeInviteLanding}
+      />
+    );
+  }
   if (!isTestEnv && !demoMode && authSession === null) {
     return (
       <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', background: 'var(--bg, #f6f4ef)' }}>
@@ -2497,6 +3916,8 @@ if (activeView === 'client-calendar') return <CalendarView mode="client" listing
         currentGuestClient={currentGuestClient}
         currentAgent={currentAgent}
         currentStaff={currentStaff}
+        unreadNotifications={unreadNotifications}
+        onOpenNotifications={() => go('notifications')}
         setRole={setRole}
         ownerById={ownerByIdFull}
         guestById={guestByIdFull}
@@ -2585,15 +4006,20 @@ if (activeView === 'client-calendar') return <CalendarView mode="client" listing
         renderEditGallery={renderEditGallery}
         RESERVATIONS={calendarReservations}
         maintenanceBlocks={maintenanceBlocks}
+        dayRules={dayRules}
         auditHistory={auditHistory}
         reviews={reviews}
         reviewResponses={reviewResponses}
         onStartBooking={startBookingRequest}
+        onMessageListingAgent={startListingConversation}
         onStartOfflineReservation={startOfflineReservation}
         onStartMaintenanceBlock={startMaintenanceBlock}
         onOpenMaintenanceBlock={openMaintenanceBlock}
         onRequestBooking={requestBooking}
         onReserveOfflineDates={reserveOfflineDates}
+        onSubmitHoldRequest={submitHoldRequest}
+        onStartHoldRequest={openHoldRequest}
+        onDownloadICal={downloadICal}
         onCreateMaintenanceBlock={createMaintenanceBlock}
         onRemoveMaintenanceBlock={removeMaintenanceBlock}
         onRespondToReview={respondToReview}

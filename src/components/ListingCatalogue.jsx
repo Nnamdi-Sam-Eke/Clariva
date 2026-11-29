@@ -144,7 +144,7 @@ export default function ListingCatalogue({
         </div>
       )}
 
-      <div className="explore-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: 16 }}>
+      <div className="explore-grid">
         {filtered.map((l) => {
           const photos = photosOf(l);
           const idx = carousel[l.id] || 0;
@@ -155,7 +155,13 @@ export default function ListingCatalogue({
             <div key={l.id} className="card listing-card explore-card" style={{ overflow: 'hidden', display: 'flex', flexDirection: 'column', opacity: isRangeBlocked ? 0.82 : 1 }}>
               <div className="listing-photo" style={{ position: 'relative', minHeight: 160, background: 'var(--paper)' }}>
                 {photo?.type === 'image' && photo.src ? (
-                  <img src={photo.src} alt={l.name} style={{ width: '100%', height: 160, objectFit: 'cover' }} />
+                  <img
+                    src={photo.src}
+                    alt={`${l.name} photo ${idx + 1} of ${photos.length}`}
+                    loading="lazy"
+                    decoding="async"
+                    style={{ width: '100%', height: 160, objectFit: 'cover' }}
+                  />
                 ) : (
                   <div style={{ height: 160, display: 'grid', placeItems: 'center' }}><Icon name="home2" /></div>
                 )}
@@ -188,8 +194,13 @@ export default function ListingCatalogue({
                     </span>
                   )}
                 </div>
-                <div className="listing-meta">{l.type}{l.location || l.area ? ` · ${l.location || l.area}` : ''}</div>
-                <div className="listing-meta">{l.occ || 'Flexible'} occupancy · {l.amenities?.length ? `${l.amenities.length} amenities` : 'Self check-in'}</div>
+                <div className="listing-meta">
+                  {l.type || 'Property'} · {l.location || l.area || l.city || 'Location not listed'}
+                </div>
+                <div className="listing-meta">
+                  {l.occ ? `${l.occ} occupancy` : 'Flexible occupancy'} ·{' '}
+                  {l.amenities?.length ? l.amenities.slice(0, 3).join(' · ') : 'Features not listed yet'}
+                </div>
                 <div className="listing-stats" style={{ marginTop: 'auto', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                   <span className="price-tag"><strong>${l.rate}</strong> / night</span>
                   <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>

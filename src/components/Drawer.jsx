@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Icon from './Icon';
 import BookingDatePicker from './BookingDatePicker';
+import { policyFor, CANCELLATION_POLICIES } from '../lib/policies';
 
 function AuditTimeline({ entries, ownerById, agentById }) {
   if (!entries.length) return null;
@@ -55,15 +56,20 @@ export default function Drawer({
   renderEditGallery,
   RESERVATIONS,
   maintenanceBlocks = [],
+  dayRules = [],
   auditHistory = [],
   reviews = [],
   reviewResponses = [],
   onStartBooking,
+  onMessageListingAgent,
   onStartOfflineReservation,
   onStartMaintenanceBlock,
   onOpenMaintenanceBlock,
   onRequestBooking,
   onReserveOfflineDates,
+  onSubmitHoldRequest,
+  onStartHoldRequest,
+  onDownloadICal,
   onCreateMaintenanceBlock,
   onRemoveMaintenanceBlock,
   onRespondToReview,
@@ -89,6 +95,7 @@ export default function Drawer({
     if (top.type === 'listing-edit') return editDraft ? (listings.some((l) => l.id === editDraft.id) ? `Edit ${editDraft.name || 'listing'}` : 'Add listing') : 'Add listing';
     if (top.type === 'booking-form') return `Request to book ${listingById(top.id)?.name || 'listing'}`;
     if (top.type === 'offline-reservation') return `Reserve dates for ${listingById(top.id)?.name || 'listing'}`;
+    if (top.type === 'hold-request') return `Request a hold for ${listingById(top.id)?.name || 'listing'}`;
     if (top.type === 'maintenance-block') return `Block maintenance dates`;
     if (top.type === 'maintenance-detail') return 'Maintenance block';
     return 'Drawer';
@@ -172,6 +179,11 @@ export default function Drawer({
               {task.overdue && <span style={{ color: 'var(--danger)', fontSize: '11px', fontWeight: 600 }}>overdue</span>}
             </div>
           )) : <span style={{ color: 'var(--ink-faint)', fontSize: '13px' }}>No tasks yet</span>}</div></div>
+          {r.status !== 'cancelled' && r.status !== 'rejected' && (
+            <div className="drawer-section ical-actions">
+              <button className="btn btn-ghost" type="button" onClick={() => onDownloadICal('reservation', r.id)}>Add to calendar (.ics)</button>
+            </div>
+          )}
           <AuditTimeline entries={auditHistory.filter((entry) => entry.entityType === 'reservation' && entry.entityId === r.id)} ownerById={ownerById} agentById={agentById} />
           {g && <div className="drawer-section"><div className="drawer-label">Conversation</div><button className="drawer-card chip-link" type="button" style={{ display: 'block', textAlign: 'left', width: '100%', fontWeight: 400 }} onClick={() => openGuestThread(g.id)}>&ldquo;{INBOX_THREADS.find((t) => t.guest === g.id)?.last || 'No messages yet'}&rdquo; <Icon name="link" /></button></div>}
         </>
@@ -212,7 +224,14 @@ export default function Drawer({
           <div className="drawer-section" id="listing-gallery">{renderGallery(l)}</div>
           <div className="drawer-section"><div className="drawer-label">Type</div><div className="drawer-card">{l.type}</div></div>
           <div className="drawer-section"><div className="drawer-label">Nightly rate</div><div className="drawer-card mono" style={{ fontSize: '16px', fontWeight: 600 }}>${l.rate}/night</div></div>
-          <div className="drawer-section"><div className="drawer-label">Posted by</div><div className="drawer-card">{ownerLabel(l)}{agent ? ` · managed by ${agent.name}` : ''}</div></div>
+          <div className="drawer-section"><div className="drawer-label">Booking terms</div><div className="drawer-card booking-policies">
+            <div>{l.instantBook ? 'Instant book — confirmed as soon as a guest books' : 'Request to book — the agent confirms each request'}</div>
+            <div>Minimum stay: {l.minNights > 1 ? `${l.minNights} nights` : '1 night'}{l.cleaningFee > 0 ? ` · Cleaning fee $${l.cleaningFee}` : ''}</div>
+            <div>{policyFor(l).label} cancellation — {policyFor(l).summary}</div>
+          </div></div>
+          {currentRole !== 'client' && (
+            <div className="drawer-section"><div className="drawer-label">Posted by</div><div className="drawer-card">{ownerLabel(l)}{agent ? ` · managed by ${agent.name}` : ''}</div></div>
+          )}
           <div className="drawer-section">
             <div className="drawer-label">Features & perks</div>
             {l.amenities?.length
@@ -249,10 +268,16 @@ export default function Drawer({
             </div>
             <div className="drawer-section drawer-listing-actions">
               <button className="btn btn-ghost" type="button" onClick={() => onStartMaintenanceBlock(l.id)}>Block maintenance dates</button>
-              <button className="btn btn-ghost" type="button" onClick={() => onStartOfflineReservation(l.id)}>Reserve dates for offline client</button>
+              {(currentRole === 'owner' || !l.ownerId)
+                ? <button className="btn btn-ghost" type="button" onClick={() => onStartOfflineReservation(l.id)}>Reserve dates for offline client</button>
+                : <button className="btn btn-ghost" type="button" onClick={() => onStartHoldRequest(l.id)}>Request date hold</button>}
+              <button className="btn btn-ghost" type="button" onClick={() => onDownloadICal('listing', l.id)}>Export calendar (.ics)</button>
             </div>
           </>}
-          {currentRole === 'client' && <div className="drawer-section"><button className="btn btn-primary" type="button" style={{ width: '100%', justifyContent: 'center' }} onClick={() => onStartBooking(l.id)}>Book now</button></div>}
+          {currentRole === 'client' && <>
+            <div className="drawer-section"><button className="btn btn-primary" type="button" style={{ width: '100%', justifyContent: 'center' }} onClick={() => onStartBooking(l.id)}>Book now</button></div>
+            <div className="drawer-section"><button className="btn btn-ghost" type="button" style={{ width: '100%', justifyContent: 'center' }} onClick={() => onMessageListingAgent(l.id)}>Message agent</button></div>
+          </>}
           {currentRole !== 'client' && <AuditTimeline entries={listingAudit} ownerById={ownerById} agentById={agentById} />}
         </>
       );
@@ -268,6 +293,19 @@ export default function Drawer({
           <div className="drawer-section"><label className="drawer-label" htmlFor="offline-guest-name">Offline guest name <span className="readonly-note">(optional)</span></label><input className="drawer-input" id="offline-guest-name" name="offline-guest" maxLength="100" placeholder="Offline guest" /></div>
           <div className="drawer-section"><label className="drawer-label" htmlFor="offline-booking-note">Internal note <span className="readonly-note">(optional)</span></label><textarea className="drawer-input" id="offline-booking-note" name="request" rows="3" maxLength="500" /></div>
           <div className="drawer-section"><button className="btn btn-primary" type="submit" style={{ width: '100%', justifyContent: 'center' }}>Book now / reserve dates</button><div className="readonly-note" style={{ marginTop: '8px' }}>This immediately blocks the dates. Clients will see them as reserved without the guest’s name or who added the reservation.</div></div>
+        </form>
+      );
+    }
+
+    if (top.type === 'hold-request') {
+      const listing = listingById(top.id);
+      if (!listing) return <div className="drawer-section" role="alert">This listing is no longer available.</div>;
+      return (
+        <form onSubmit={(event) => onSubmitHoldRequest(event, listing.id)} noValidate>
+          <div className="drawer-section"><div className="drawer-label">Ask the owner to hold dates</div><div className="drawer-card">{listing.name}{listing.ownerId ? ` · Owner: ${ownerById(listing.ownerId)?.name || 'Owner'}` : ''}</div></div>
+          <div className="drawer-section"><BookingDatePicker listingId={listing.id} reservations={RESERVATIONS} bookingError={bookingError} /></div>
+          <div className="drawer-section"><label className="drawer-label" htmlFor="hold-request-note">Why do you need the hold? <span className="readonly-note">(optional)</span></label><textarea className="drawer-input" id="hold-request-note" name="hold-note" rows="3" maxLength="500" placeholder="e.g. A corporate client is confirming their stay this week." /></div>
+          <div className="drawer-section"><button className="btn btn-primary" type="submit" style={{ width: '100%', justifyContent: 'center' }}>Send hold request</button><div className="readonly-note" style={{ marginTop: '8px' }}>Nothing is blocked until the owner approves. You will be told when they reply.</div></div>
         </form>
       );
     }
@@ -312,10 +350,19 @@ export default function Drawer({
         <form onSubmit={(event) => onRequestBooking(event, listing.id)} noValidate>
           <div className="drawer-section">
             <div className="drawer-label">Request for</div>
-            <div className="drawer-card">{listing.name} · ${listing.rate}/night</div>
+            <div className="drawer-card">{listing.name} · ${listing.rate}/night{listing.instantBook ? ' · Instant book' : ''}</div>
           </div>
           <div className="drawer-section">
-            <BookingDatePicker listingId={listing.id} reservations={RESERVATIONS} bookingError={bookingError} />
+            <BookingDatePicker listingId={listing.id} reservations={RESERVATIONS} bookingError={bookingError} listing={listing} dayRules={dayRules} showPrice enforceMinStay />
+          </div>
+          <div className="drawer-section">
+            <div className="drawer-label">Good to know</div>
+            <div className="drawer-card booking-policies">
+              <div><strong>{policyFor(listing).label} cancellation.</strong> {policyFor(listing).summary}</div>
+              {listing.minNights > 1 && <div>Standard minimum stay: {listing.minNights} nights.</div>}
+              {listing.guestGuide?.houseRules ? <div><strong>House rules.</strong> {listing.guestGuide.houseRules}</div> : null}
+              <div>{listing.instantBook ? 'Instant book: your stay is confirmed as soon as you book.' : 'Your agent reviews each request and replies to confirm.'}</div>
+            </div>
           </div>
           <div className="drawer-section">
             <label className="drawer-label" htmlFor="booking-guest-count">Guests</label>
@@ -326,7 +373,7 @@ export default function Drawer({
             <textarea className="drawer-input" id="booking-request" name="request" maxLength="500" rows="3" />
           </div>
           <div className="drawer-section">
-            <button className="btn btn-primary" type="submit" disabled={isBookingSubmitting} style={{ width: '100%', justifyContent: 'center' }}>{isBookingSubmitting ? 'Sending request…' : 'Reserve these dates & send request'}</button>
+            <button className="btn btn-primary" type="submit" disabled={isBookingSubmitting} style={{ width: '100%', justifyContent: 'center' }}>{isBookingSubmitting ? 'Sending request…' : listing.instantBook ? 'Book instantly' : 'Reserve these dates & send request'}</button>
             <div className="readonly-note" style={{ marginTop: '8px' }}>Submitting blocks the selected nights on this listing’s calendars while your request is pending confirmation.</div>
           </div>
         </form>
@@ -341,6 +388,16 @@ export default function Drawer({
           <div className="drawer-section"><label className="drawer-label" htmlFor="edit-name">Building / apartment name</label><input type="text" id="edit-name" className="drawer-input" placeholder="e.g. Villa Lagos" defaultValue={editDraft.name || ''} /></div>
           <div className="drawer-section"><label className="drawer-label" htmlFor="edit-type">Type</label><input type="text" id="edit-type" className="drawer-input" placeholder="e.g. Apartment · 2bd" defaultValue={editDraft.type || ''} /></div>
           <div className="drawer-section"><label className="drawer-label" htmlFor="edit-rate">Nightly rate ($)</label><input type="number" id="edit-rate" className="drawer-input" min="1" defaultValue={editDraft.rate || 100} /></div>
+          <div className="drawer-section">
+            <div className="drawer-label">Booking settings</div>
+            <label className="drawer-label" htmlFor="edit-cleaning-fee">Cleaning fee ($, optional)</label><input type="number" id="edit-cleaning-fee" className="drawer-input" min="0" defaultValue={editDraft.cleaningFee || 0} />
+            <label className="drawer-label" htmlFor="edit-min-nights">Standard minimum stay (nights)</label><input type="number" id="edit-min-nights" className="drawer-input" min="1" max="90" defaultValue={editDraft.minNights || 1} />
+            <label className="drawer-label" htmlFor="edit-cancellation">Cancellation policy</label>
+            <select id="edit-cancellation" className="drawer-input" defaultValue={editDraft.cancellationPolicy || 'flexible'}>
+              {Object.entries(CANCELLATION_POLICIES).map(([key, item]) => <option value={key} key={key}>{item.label} — {item.summary}</option>)}
+            </select>
+            <label className="day-controls-check" htmlFor="edit-instant-book"><input type="checkbox" id="edit-instant-book" defaultChecked={Boolean(editDraft.instantBook)} /> Instant book — guests are confirmed without waiting for the agent</label>
+          </div>
           {showOwnerField && <div className="drawer-section"><label className="drawer-label" htmlFor="edit-owner">Owner</label><input type="text" id="edit-owner" className="drawer-input" placeholder="Owner's name — leave blank if they don't use Clariva" defaultValue={editDraft.ownerId ? (ownerById(editDraft.ownerId)?.name || '') : (editDraft.ownerName || '')} /><div className="readonly-note" style={{ marginTop: '4px' }}>Matches an existing owner's name → links to their account. Otherwise it's saved as unlisted, and you manage it directly.</div></div>}
           <div className="drawer-section"><label className="drawer-label" htmlFor="edit-amenities">Features & perks <span className="readonly-note">(one per line)</span></label><textarea id="edit-amenities" className="drawer-input" rows="5" maxLength="2000" placeholder={'Wi-Fi\nSwimming pool\nTable tennis'} defaultValue={(editDraft.amenities || []).join('\n')} /></div>
           <div className="drawer-section">
