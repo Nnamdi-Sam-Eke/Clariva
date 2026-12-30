@@ -112,19 +112,22 @@ describe('Agent settings', () => {
     expect((await within(form).findByRole('alert')).textContent).toMatch(/Minimum stay/);
     expect(store('clariva.agent-settings.v1') || {}).toEqual({});
 
-    fireEvent.change(within(form).getByLabelText('Nightly price ($)'), { target: { value: '180' } });
-    fireEvent.change(within(form).getByLabelText('Cleaning fee ($)'), { target: { value: '30' } });
+    expect(within(form).getByLabelText('Default currency').value).toBe('NGN');
+    fireEvent.change(within(form).getByLabelText('Default currency'), { target: { value: 'USD' } });
+    fireEvent.change(within(form).getByLabelText('Nightly price'), { target: { value: '180' } });
+    fireEvent.change(within(form).getByLabelText('Cleaning fee'), { target: { value: '30' } });
     fireEvent.change(within(form).getByLabelText('Minimum stay (nights)'), { target: { value: '2' } });
     fireEvent.change(within(form).getByLabelText('Cancellation policy'), { target: { value: 'moderate' } });
     await user.click(within(form).getByRole('checkbox', { name: /Instant book/ }));
     await user.click(within(form).getByRole('button', { name: 'Save defaults' }));
     await waitFor(() => expect(store('clariva.agent-settings.v1')).toEqual({
-      A1: { listingDefaults: { rate: 180, cleaningFee: 30, minNights: 2, cancellationPolicy: 'moderate', instantBook: true } },
+      A1: { listingDefaults: { rate: 180, currency: 'USD', cleaningFee: 30, minNights: 2, cancellationPolicy: 'moderate', instantBook: true } },
     }));
 
     await user.click(screen.getByRole('button', { name: 'View my public profile' }));
     await user.click(await screen.findByRole('button', { name: 'Add a listing' }));
     const dialog = await screen.findByRole('dialog', { name: 'Add listing' });
+    expect(within(dialog).getByLabelText('Currency').value).toBe('USD');
     expect(within(dialog).getByLabelText(/Nightly rate/).value).toBe('180');
     expect(within(dialog).getByLabelText(/Cleaning fee/).value).toBe('30');
     expect(within(dialog).getByLabelText(/Standard minimum stay/).value).toBe('2');

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import Icon from '../components/Icon';
 import ProfileAvatar from '../components/ProfileAvatar';
 import { CAL_DAYS } from '../data';
+import { todayISO } from '../lib/today';
 
 function addDays(date, days) {
   const next = new Date(date);
@@ -51,7 +52,7 @@ function FieldTodayView({ context }) {
 
   const openCount = fieldTasks.filter((t) => !t.done).length;
   const overdueCount = fieldTasks.filter((t) => t.overdue && !t.done).length;
-  const dueTodayCount = fieldTasks.filter((task) => !task.done && task.dueDate === new Date().toISOString().slice(0, 10)).length;
+  const dueTodayCount = fieldTasks.filter((task) => !task.done && task.dueDate === todayISO()).length;
   const unread = [...fieldMessages].filter((m) => !m.read).sort((a, b) => b.at.localeCompare(a.at));
   const assignedOwnerTasks = ownerTasks
     .filter((task) => task.assigneeId === currentStaffMember?.id || task.assigneeUid === currentStaffMember?.uid)
@@ -627,7 +628,7 @@ function FieldCalendarView({ context }) {
           >
             ‹
           </button>
-          <h3>{monthLabel}</h3>
+          <h2>{monthLabel}</h2>
           <button
             type="button"
             className="btn btn-ghost"
@@ -638,7 +639,7 @@ function FieldCalendarView({ context }) {
           </button>
         </div>
 
-        <div className="booking-calendar-grid field-month-grid" role="grid" aria-label={`Calendar for ${listing?.name || 'home'}`}>
+        <div className="booking-calendar-grid field-month-grid" role="group" aria-label={`Calendar for ${listing?.name || 'home'}`}>
           {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => (
             <div key={d} className="booking-dow">{d}</div>
           ))}

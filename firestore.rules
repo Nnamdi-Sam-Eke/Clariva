@@ -87,12 +87,6 @@ service cloud.firestore {
     function ownerProfileId() {
       return userDoc().get('ownerProfileId', uid());
     }
-    function canClientReadAssignedAgent(data, userId) {
-      return isClient() &&
-        userDoc().get('assignedAgentProfileId', '') != '' &&
-        data.get('agentProfileId', userId) == userDoc().get('assignedAgentProfileId', '') &&
-        data.role in ['agent', 'subagent'];
-    }
     function isConversationParticipant(data) {
       return signedIn() && (
         data.get('agentUid', '') == uid() ||
@@ -206,10 +200,9 @@ service cloud.firestore {
 
     // users/{uid} — profile for every signed-in person
     match /users/{userId} {
-      allow read: if signedIn() && (
-        userId == uid() || isAgent() || isOwner() ||
-        canClientReadAssignedAgent(resource.data, userId)
-      );
+      // A person reads only their own account (it holds their email). What others may see of them lives in
+      // publicProfiles, which has no email.
+      allow read: if signedIn() && userId == uid();
       allow create: if signedIn() && userId == uid() &&
         request.resource.data.role in ['agent', 'owner', 'client', 'field', 'subagent'] &&
         !request.resource.data.keys().hasAny(['assignedAgentUid', 'assignedAgentProfileId']) &&
@@ -236,11 +229,13 @@ service cloud.firestore {
 
     // listings — scoped by agentId / ownerId
     match /listings/{listingId} {
+      // Owners read their own; agents the ones they manage and those open to partner agents (published only);
+      // guests the published ones. Field workers read none directly: getFieldWorkspace gives them their team's homes.
       allow read: if signedIn() && (
-        isAgent() || isSubagent() ||
+        ((isAgent() || isSubagent()) && (resource.data.agentId == agentProfileId() ||
+          (resource.data.get('partnerOpen', false) == true && resource.data.get('published', false) == true))) ||
         (isOwner() && resource.data.ownerId == ownerProfileId()) ||
-        (isClient() && resource.data.published == true) ||
-        isField()
+        (isClient() && resource.data.published == true)
       );
       allow create: if signedIn() && (
         ((isAgent() || isSubagent()) && request.resource.data.agentId == agentProfileId()) ||
@@ -262,8 +257,11 @@ service cloud.firestore {
 
     // reservations — guest, agent, owner visibility
     match /reservations/{resId} {
+      // An owner reads stays on their properties, a guest their own, and an agent the stays on properties they manage
+      // (agentId) or that came through their partner offers (partnerAgentId). Field workers read none directly.
       allow read: if signedIn() && (
-        isAgent() || isSubagent() || isField() ||
+        ((isAgent() || isSubagent()) && (resource.data.get('agentId', '') == agentProfileId() ||
+          resource.data.get('partnerAgentId', '') == agentProfileId())) ||
         (isOwner() && resource.data.ownerId == ownerProfileId()) ||
         (isClient() && resource.data.guestId == guestProfileId())
       );
@@ -271,26 +269,13 @@ service cloud.firestore {
     }
 
     // notices between owners and agents
+    // notices and fieldTasks are not used by the app yet (notices are device-only until a later stage), so nobody
+    // reads or writes them. They were open to every agent, owner and field worker.
     match /notices/{noticeId} {
-      allow read: if signedIn() && (
-        isAgent() || isSubagent() ||
-        (isOwner() && resource.data.ownerId == uid())
-      );
-      allow create, update: if signedIn() && (isAgent() || isSubagent() || isOwner());
-      allow delete: if signedIn() && (isAgent() || isSubagent() || isOwner());
+      allow read, write: if false;
     }
-
-    // conversations / messages
-    match /conversations/{convId} {
-      allow read: if isConversationParticipant(resource.data);
-      allow create: if signedIn() && canCreateConversation(request.resource.data);
-      allow update: if isConversationParticipant(resource.data) && canUpdateConversation(request.resource.data);
-      allow delete: if false;
-    }
-
-    // field tasks / messages
     match /fieldTasks/{taskId} {
-      allow read, write: if signedIn() && (isAgent() || isSubagent() || isField() || isOwner());
+      allow read, write: if false;
     }
 
     // Owner-created tasks are visible only to their owner and assigned staff.
@@ -407,16 +392,140 @@ service cloud.firestore {
     }
 
     // maintenance blocks
+    // Maintenance blocks and day rules (prices, blocked nights, minimum stays) carry private notes, and the
+    // booking functions judge every stay against them. Nobody reads or writes them directly: the
+    // getListingCalendars, saveDayRules and saveMaintenanceBlocks functions do, and hand guests a stripped-down view.
     match /maintenanceBlocks/{blockId} {
-      allow read: if signedIn();
-      allow write: if signedIn() && (isAgent() || isSubagent() || isOwner());
+      allow read, write: if false;
+    }
+    match /dayRules/{ruleId} {
+      allow read, write: if false;
     }
 
     // subagent profiles (linked to an owner)
+    // Sub-agents belong to the owner who made them. (Anyone signed in used to read every one, and any owner or
+    // sub-agent could overwrite anyone's.)
     match /subagents/{subId} {
+      allow read, delete: if signedIn() && isOwner() && resource.data.linkedOwnerId == ownerProfileId();
+      allow create: if signedIn() && isOwner() && request.resource.data.linkedOwnerId == ownerProfileId();
+      allow update: if signedIn() && isOwner() && resource.data.linkedOwnerId == ownerProfileId() &&
+        request.resource.data.linkedOwnerId == ownerProfileId();
+    }
+
+    // ——— Owner <-> agent management links ———
+    // Read by the two people involved. Created, cancelled and answered only by the requestAgentManagement,
+    // cancelAgentLink and respondToAgentLink functions, because accepting also changes the owner's listings.
+    match /agentLinks/{linkId} {
+      allow read: if signedIn() &&
+        ((isOwner() && resource.data.ownerId == ownerProfileId()) ||
+         (isAgent() && resource.data.agentId == agentProfileId()));
+      allow write: if false;
+    }
+
+    // ——— Date-hold requests: an agent asks the owner to hold dates ———
+    function validHoldCreate(data) {
+      return data.keys().hasOnly(['listingId', 'ownerId', 'agentId', 'in', 'out', 'note', 'status', 'createdAt',
+                                  'respondedAt', 'responseNote', 'reservationId']) &&
+        data.keys().hasAll(['listingId', 'ownerId', 'agentId', 'in', 'out', 'status', 'createdAt']) &&
+        data.listingId is string && data.ownerId is string && data.agentId is string &&
+        data.agentId == agentProfileId() &&
+        data.status == 'pending' &&
+        data.in is string && data.out is string &&
+        data.in.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.out.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.in < data.out &&
+        data.createdAt is string &&
+        data.get('note', '') is string && data.get('note', '').size() <= 500 &&
+        data.get('respondedAt', null) == null &&
+        data.get('responseNote', '') == '' &&
+        data.get('reservationId', null) == null &&
+        get(/databases/$(database)/documents/listings/$(data.listingId)).data.agentId == agentProfileId() &&
+        get(/databases/$(database)/documents/listings/$(data.listingId)).data.ownerId == data.ownerId;
+    }
+    function ownerAnswersHold() {
+      return isOwner() &&
+        resource.data.ownerId == ownerProfileId() &&
+        resource.data.status == 'pending' &&
+        request.resource.data.status in ['approved', 'declined'] &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'respondedAt', 'responseNote', 'reservationId']) &&
+        request.resource.data.respondedAt is string &&
+        request.resource.data.get('responseNote', '') is string &&
+        request.resource.data.get('responseNote', '').size() <= 500;
+    }
+    function agentCancelsHold() {
+      return isAgent() &&
+        resource.data.agentId == agentProfileId() &&
+        resource.data.status == 'pending' &&
+        request.resource.data.status == 'cancelled' &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'respondedAt']) &&
+        request.resource.data.respondedAt is string;
+    }
+    match /holdRequests/{holdId} {
+      allow read: if signedIn() &&
+        ((isOwner() && resource.data.ownerId == ownerProfileId()) ||
+         (isAgent() && resource.data.agentId == agentProfileId()));
+      allow create: if signedIn() && isAgent() && validHoldCreate(request.resource.data);
+      allow update: if signedIn() && (ownerAnswersHold() || agentCancelsHold());
+      allow delete: if false;
+    }
+
+    // ——— Field-worker invites and team links ———
+    // Invites are read by whoever sent them; team links by the owner or agent whose team it is and by the
+    // worker on it. Both are created, changed and removed only by the createFieldInvite, revokeFieldInvite,
+    // getFieldInvite, acceptFieldInvite and removeFieldLink functions.
+    function fieldProfileId() {
+      return userDoc().get('fieldProfileId', uid());
+    }
+    match /invites/{inviteId} {
+      allow read: if signedIn() &&
+        ((resource.data.inviterRole == 'owner' && isOwner() && resource.data.inviterId == ownerProfileId()) ||
+         (resource.data.inviterRole == 'agent' && isAgent() && resource.data.inviterId == agentProfileId()));
+      allow write: if false;
+    }
+    match /fieldLinks/{linkId} {
+      allow read: if signedIn() &&
+        ((resource.data.principalRole == 'owner' && isOwner() && resource.data.principalId == ownerProfileId()) ||
+         (resource.data.principalRole == 'agent' && isAgent() && resource.data.principalId == agentProfileId()) ||
+         (isField() && resource.data.staffId == fieldProfileId()));
+      allow write: if false;
+    }
+
+    // ——— Partner agents ———
+    // An owner and the agent on an offer can read it; anyone signed in can read a live one, because guests browse
+    // partner listings. Created and changed only by requestPartnership, answerPartnership, setPartnerMarkup and
+    // changePartnership, and priced by createReservation.
+    match /partnerOffers/{offerId} {
+      allow read: if signedIn() &&
+        (resource.data.status == 'active' ||
+         (isOwner() && resource.data.ownerId == ownerProfileId()) ||
+         (isAgent() && resource.data.agentId == agentProfileId()));
+      allow write: if false;
+    }
+
+    // ——— Public profiles ———
+    // The part of an account other people may see: name, place, photo, bio, role and profile id. Never the email.
+    // Everyone signed in can read them (they are how agents and owners find each other); only the person can write
+    // their own, and only with the role and profile id their account really has.
+    function ownProfileId() {
+      return userDoc().role == 'owner' ? ownerProfileId()
+        : (userDoc().role == 'agent' || userDoc().role == 'subagent') ? agentProfileId()
+        : userDoc().role == 'field' ? fieldProfileId()
+        : userDoc().get('guestProfileId', uid());
+    }
+    function validPublicProfile(data) {
+      return data.keys().hasOnly(['role', 'profileId', 'name', 'location', 'bio', 'photoURL', 'updatedAt']) &&
+        data.keys().hasAll(['role', 'profileId', 'name']) &&
+        data.role == userDoc().role &&
+        data.profileId == ownProfileId() &&
+        data.name is string && data.name.size() > 0 && data.name.size() <= 120 &&
+        data.get('location', '') is string && data.get('location', '').size() <= 120 &&
+        data.get('bio', '') is string && data.get('bio', '').size() <= 1000 &&
+        data.get('photoURL', '') is string && data.get('photoURL', '').size() <= 600;
+    }
+    match /publicProfiles/{profileUid} {
       allow read: if signedIn();
-      allow create, update: if signedIn() && (isOwner() || isSubagent());
-      allow delete: if signedIn() && isOwner();
+      allow create, update: if signedIn() && profileUid == uid() && validPublicProfile(request.resource.data);
+      allow delete: if false;
     }
   }
 }

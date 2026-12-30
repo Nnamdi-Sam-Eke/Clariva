@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { nightsBetween, priceStay, resolveDay } from '../lib/dayRules';
+import { formatMoney } from '../lib/money';
+import { cancellationInfo, describeCancellation } from '../lib/policies';
 
 function toISODate(date) {
   const year = date.getFullYear();
@@ -22,7 +24,7 @@ function overlapsExistingStay(startDate, endDate, reservation) {
 }
 
 export default function BookingDatePicker({
-  listingId, reservations, bookingError, listing = null, dayRules = [], showPrice = false, enforceMinStay = false,
+  listingId, reservations, bookingError, listing = null, dayRules = [], showPrice = false, enforceMinStay = false, markupPercent = 0,
 }) {
   const today = toISODate(new Date());
   const [visibleMonth, setVisibleMonth] = useState(() => {
@@ -49,7 +51,13 @@ export default function BookingDatePicker({
     return date;
   });
   const selectingCheckOut = Boolean(checkIn && !checkOut);
-  const quote = showPrice && listing && checkIn && checkOut ? priceStay(listing, checkIn, checkOut, dayRules) : null;
+  const quote = showPrice && listing && checkIn && checkOut ? priceStay(listing, checkIn, checkOut, dayRules, { markupPercent }) : null;
+  const cancellationText = showPrice && listing && checkIn && checkOut
+    ? describeCancellation(
+      cancellationInfo(listing.cancellationPolicy, checkIn, { bookedAt: new Date().toISOString() }),
+      (iso) => new Date(`${iso}T00:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
+    )
+    : '';
   const minNightsForCheckIn = enforceMinStay && listing && checkIn ? resolveDay(listing, checkIn, dayRules).minNights : 1;
   const minNightsNote = minNightsForCheckIn > 1 ? `Minimum stay for this check-in: ${minNightsForCheckIn} nights.` : '';
   const titleId = `booking-date-title-${listingId}`;
@@ -192,17 +200,18 @@ export default function BookingDatePicker({
           ? `Choose an available check-out date. Reserved nights cannot be included.${minNightsNote ? ` ${minNightsNote}` : ''}`
           : 'Choose an available check-in date.'}
       </p>
+      {cancellationText && <div className="readonly-note cancellation-note" aria-label="Cancellation terms">{cancellationText}</div>}
       {quote && (
         <div className="price-breakdown" aria-label="Price breakdown">
           <div className="price-breakdown-title">Price details</div>
           {quote.groups.map((group, index) => (
             <div className="price-breakdown-row" key={`${group.rate}-${index}`}>
-              <span>${group.rate} × {group.count} night{group.count === 1 ? '' : 's'}</span>
-              <span>${group.rate * group.count}</span>
+              <span>{formatMoney(group.rate, quote.currency)} × {group.count} night{group.count === 1 ? '' : 's'}</span>
+              <span>{formatMoney(group.rate * group.count, quote.currency)}</span>
             </div>
           ))}
-          {quote.cleaningFee > 0 && <div className="price-breakdown-row"><span>Cleaning fee</span><span>${quote.cleaningFee}</span></div>}
-          <div className="price-breakdown-row total"><span>Estimated total</span><span>${quote.total}</span></div>
+          {quote.cleaningFee > 0 && <div className="price-breakdown-row"><span>Cleaning fee</span><span>{formatMoney(quote.cleaningFee, quote.currency)}</span></div>}
+          <div className="price-breakdown-row total"><span>Estimated total</span><span>{formatMoney(quote.total, quote.currency)}</span></div>
           <div className="readonly-note">Estimate only — Clariva does not take payment. Pay the host as agreed.</div>
         </div>
       )}

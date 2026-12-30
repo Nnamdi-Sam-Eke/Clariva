@@ -1,3 +1,5 @@
+import { formatRate } from '../lib/money';
+
 export default function DashboardView({
   openListingEditor,
   go,
@@ -100,7 +102,7 @@ export default function DashboardView({
             {listings.slice(0, 4).map((listing) => (
               <button className="dashboard-row" key={listing.id} type="button" onClick={() => go('listings')}>
                 <span className="dashboard-property-thumb"><span>⌂</span></span>
-                <span className="dashboard-row-copy"><b>{listing.name}</b><small>{listing.type} · ${listing.rate}/night</small></span>
+                <span className="dashboard-row-copy"><b>{listing.name}</b><small>{listing.type} · {formatRate(listing)}/night</small></span>
                 <span className="dashboard-property-stat">{listing.occ}</span>
               </button>
             ))}

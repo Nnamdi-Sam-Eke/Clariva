@@ -46,7 +46,7 @@ describe('Agent directory, connections and auto updates', () => {
     await user.click(screen.getByRole('button', { name: 'Owner', exact: true }));
     await user.click(screen.getByRole('button', { name: 'Agent directory' }));
     expect(await screen.findByRole('heading', { name: 'Agent directory' })).toBeTruthy();
-    await user.click(screen.getByRole('button', { name: 'Request Sam Adeyemi to manage properties' }));
+    await user.click(screen.getByRole('button', { name: 'Add more properties for Sam Adeyemi to manage' }));
     const modal = await screen.findByRole('dialog', { name: 'Ask Sam Adeyemi to manage' });
     await user.click(within(modal).getByRole('checkbox', { name: /Downtown Loft/ }));
     await user.click(within(modal).getByRole('button', { name: 'Send request' }));
@@ -68,7 +68,7 @@ describe('Agent directory, connections and auto updates', () => {
     const card = (await screen.findByText('Downtown Loft')).closest('.listing-card');
     await user.click(within(card).getByRole('button', { name: 'Edit listing' }));
     const editor = await screen.findByRole('dialog', { name: 'Edit Downtown Loft' });
-    const rate = within(editor).getByLabelText('Nightly rate ($)');
+    const rate = within(editor).getByLabelText('Nightly rate');
     await user.clear(rate);
     await user.type(rate, '150');
     await user.click(within(editor).getByRole('button', { name: 'Save changes' }));

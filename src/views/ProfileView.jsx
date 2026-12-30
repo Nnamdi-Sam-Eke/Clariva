@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { formatRate } from '../lib/money';
 import { optimizeImage } from '../lib/images';
 import AgentReviews from '../components/AgentReviews';
 import { summarizeReviews } from '../lib/agentReviews';
@@ -297,7 +298,7 @@ export default function ProfileView({ context }) {
                       <span className="profile-listing-copy">
                         <b>{listing.name}</b>
                         <span>{listing.location || listing.area || listing.type}</span>
-                        <span><strong>${listing.rate}</strong> night</span>
+                        <span><strong>{formatRate(listing)}</strong> night</span>
                       </span>
                     </button>
                     {isOwnProfile && <button className="profile-listing-remove" type="button" onClick={() => updateProfileListings(listings.filter((item) => item.id !== listing.id).map((item) => item.id))}>Remove from profile</button>}

@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { formatRate } from '../lib/money';
 import Icon from '../components/Icon';
 import ProfileAvatar from '../components/ProfileAvatar';
 import PropertyPhoto from '../components/PropertyPhoto';
@@ -120,9 +121,10 @@ export function OwnerAgentDirectoryView({ context }) {
     || agentLinks.some((link) => link.ownerId === currentOwner && link.agentId === agentId && link.status === 'active');
   const hasPending = (agentId) => agentLinks.some((link) => link.ownerId === currentOwner && link.agentId === agentId && link.status === 'pending');
 
-  const submit = (payload) => {
+  const submit = async (payload) => {
     const isSelf = modalAgent?.id === ownSubagent?.id || modalAgent?.isSelf;
-    const ok = isSelf ? assignToOwnSubagent(payload.listingIds) : requestAgentManagement(payload);
+    // Signed in, asking an agent is a server call, so wait for the answer before closing the form.
+    const ok = await (isSelf ? assignToOwnSubagent(payload.listingIds) : requestAgentManagement(payload));
     if (ok !== false) setModalAgent(null);
   };
 
@@ -166,7 +168,7 @@ export function OwnerAgentDirectoryView({ context }) {
               <div className="directory-top">
                 <button type="button" className="profile-chat-link" aria-label={`View ${agent.name}'s profile`} onClick={() => openProfile('agent', agent.id, agent)}>
                   <ProfileAvatar person={agent} />
-                  <span className="profile-chat-copy"><b>{agent.name}</b><small>{agent.role || 'Agent'}{agent.location ? ` · ${agent.location}` : ''}</small></span>
+                  <span className="profile-chat-copy"><b>{agent.name}</b><small data-text={`${agent.role || 'Agent'}${agent.location ? ` · ${agent.location}` : ''}`} /></span>
                 </button>
                 {connected && <span className="notice-pill notice-seen">Connected</span>}
                 {!connected && pending && <span className="notice-pill notice-in_progress">Request sent</span>}
@@ -178,7 +180,7 @@ export function OwnerAgentDirectoryView({ context }) {
                 {ratingOf(agent.id).count > 0 && <span><b>★ {ratingOf(agent.id).average}</b> ({ratingOf(agent.id).count})</span>}
               </div>
               <div className="directory-actions">
-                <button className="btn btn-primary" type="button" aria-label={`Request ${agent.name} to manage properties`} onClick={() => setModalAgent(agent)}>
+                <button className="btn btn-primary" type="button" aria-label={connected ? `Add more properties for ${agent.name} to manage` : `Request management from ${agent.name}`} onClick={() => setModalAgent(agent)}>
                   {connected ? 'Add more properties' : 'Request management'}
                 </button>
                 {connected && (
@@ -320,7 +322,7 @@ export function AgentOwnerHubView({ context }) {
               <div className="property-readonly" key={link.id} style={{ alignItems: 'flex-start' }}>
                 <div>
                   <div style={{ fontWeight: 600, fontSize: 13.5 }}>{owner?.name || 'An owner'} wants you to manage</div>
-                  <div className="readonly-note">{link.listingIds.map((id) => listingById(id)?.name || id).join(', ')}</div>
+                  <div className="readonly-note">{link.listingIds.map((id) => listingById(id)?.name || link.listingNames?.[id] || id).join(', ')}</div>
                   {link.message && <div style={{ fontSize: 13, marginTop: 4 }}>“{link.message}”</div>}
                 </div>
                 <div className="hold-actions">
@@ -349,7 +351,7 @@ export function AgentOwnerHubView({ context }) {
                   <ProfileAvatar person={owner} />
                   <span className="profile-chat-copy">
                     <b>{owner.name}</b>
-                    <small>You manage {managed.map((listing) => listing.name).join(', ') || 'none yet'}</small>
+                    <small data-text={`You manage ${managed.map((listing) => listing.name).join(', ') || 'none yet'}`} />
                   </span>
                 </button>
                 <span className="notice-pill notice-auto"><Icon name="layers" /> Auto updates on</span>
@@ -362,11 +364,11 @@ export function AgentOwnerHubView({ context }) {
                       <button type="button" className="owner-hub-photo" aria-label={`Open ${listing.name}`} onClick={() => openListing(listing.id)}><PropertyPhoto listing={listing} /></button>
                       <div>
                         <b>{listing.name}</b>
-                        <small>{listing.type} · ${listing.rate}/night</small>
+                        <small>{listing.type} · {formatRate(listing)}/night</small>
                         <small>{mine ? 'Managed by you' : listing.agentId ? `Managed by ${agentById(listing.agentId)?.name || 'another agent'}` : 'No agent yet'}</small>
                       </div>
                       {mine && (
-                        <button className="chip-link" type="button" aria-label={`Request a date hold for ${listing.name}`} onClick={() => openHoldRequest(listing.id)}>Request hold</button>
+                        <button className="chip-link" type="button" aria-label={`Request hold for ${listing.name}`} onClick={() => openHoldRequest(listing.id)}>Request hold</button>
                       )}
                     </div>
                   );

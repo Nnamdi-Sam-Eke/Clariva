@@ -1,5 +1,9 @@
 import { useMemo, useState } from 'react';
 import Icon from './Icon';
+import {
+  CURRENCIES, CURRENCY_CODES, formatRate, listingCurrency, symbolOf,
+} from '../lib/money';
+import { todayISO } from '../lib/today';
 
 function hasDateRangeOverlap(startA, endA, startB, endB) {
   return new Date(startA) < new Date(endB) && new Date(startB) < new Date(endA);
@@ -27,6 +31,7 @@ export default function ListingCatalogue({
   const [q, setQ] = useState('');
   const [type, setType] = useState('all');
   const [maxPrice, setMaxPrice] = useState('');
+  const [currencyFilter, setCurrencyFilter] = useState('');
   const [location, setLocation] = useState('');
   const [checkIn, setCheckIn] = useState('');
   const [checkOut, setCheckOut] = useState('');
@@ -58,7 +63,8 @@ export default function ListingCatalogue({
   const filtered = useMemo(() => {
     return listings.filter((l) => {
       if (type !== 'all' && l.type !== type) return false;
-      if (maxPrice && Number(l.rate) > Number(maxPrice)) return false;
+      if (currencyFilter && listingCurrency(l) !== currencyFilter) return false;
+      if (currencyFilter && maxPrice && Number(l.rate) > Number(maxPrice)) return false;
       const loc = (l.location || l.area || l.city || '').toLowerCase();
       if (location && !loc.includes(location.toLowerCase()) && !(l.name || '').toLowerCase().includes(location.toLowerCase())) return false;
       const hay = `${l.name} ${l.type} ${l.location || ''} ${l.area || ''}`.toLowerCase();
@@ -66,7 +72,7 @@ export default function ListingCatalogue({
       if (isDateRangeSelected && onlyAvailable && !isListingAvailableForRange(l.id, checkIn, checkOut)) return false;
       return true;
     });
-  }, [checkIn, checkOut, isDateRangeSelected, listings, location, maxPrice, onlyAvailable, q, type]);
+  }, [checkIn, checkOut, currencyFilter, isDateRangeSelected, listings, location, maxPrice, onlyAvailable, q, type]);
 
   const photosOf = (l) => {
     const photos = l.photos?.length
@@ -113,17 +119,25 @@ export default function ListingCatalogue({
             {types.map((t) => <option key={t} value={t}>{t === 'all' ? 'All types' : t}</option>)}
           </select>
         </label>
-        <label style={{ flex: '0 1 120px' }}>
-          <span className="readonly-note">Max $/night</span>
-          <input className="role-select" style={{ width: '100%', marginTop: 4 }} type="number" min="0" value={maxPrice} onChange={(e) => setMaxPrice(e.target.value)} placeholder="Any" />
+        <label style={{ flex: '0 1 150px' }}>
+          <span className="readonly-note">Currency</span>
+          <select className="role-select" style={{ width: '100%', marginTop: 4 }} value={currencyFilter} onChange={(e) => setCurrencyFilter(e.target.value)}>
+            <option value="">Any currency</option>
+            {CURRENCY_CODES.map((code) => <option key={code} value={code}>{CURRENCIES[code].label}</option>)}
+          </select>
         </label>
+        <label style={{ flex: '0 1 140px' }}>
+          <span className="readonly-note">Max price / night</span>
+          <input className="role-select" style={{ width: '100%', marginTop: 4 }} type="number" min="0" value={maxPrice} onChange={(e) => setMaxPrice(e.target.value)} placeholder={currencyFilter ? `Any ${symbolOf(currencyFilter)} price` : 'Any'} />
+        </label>
+        {maxPrice && !currencyFilter && <div className="readonly-note" role="status" style={{ flexBasis: '100%' }}>Choose a currency to apply the price limit — prices in different currencies are never compared.</div>}
         <label style={{ flex: '0 1 150px' }}>
           <span className="readonly-note">Check-in</span>
-          <input className="role-select" style={{ width: '100%', marginTop: 4 }} type="date" value={checkIn} min={new Date().toISOString().slice(0, 10)} onChange={(e) => setCheckIn(e.target.value)} />
+          <input className="role-select" style={{ width: '100%', marginTop: 4 }} type="date" value={checkIn} min={todayISO()} onChange={(e) => setCheckIn(e.target.value)} />
         </label>
         <label style={{ flex: '0 1 150px' }}>
           <span className="readonly-note">Check-out</span>
-          <input className="role-select" style={{ width: '100%', marginTop: 4 }} type="date" value={checkOut} min={checkIn || new Date().toISOString().slice(0, 10)} onChange={(e) => setCheckOut(e.target.value)} />
+          <input className="role-select" style={{ width: '100%', marginTop: 4 }} type="date" value={checkOut} min={checkIn || todayISO()} onChange={(e) => setCheckOut(e.target.value)} />
         </label>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 48 }}>
           <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
@@ -147,12 +161,13 @@ export default function ListingCatalogue({
       <div className="explore-grid">
         {filtered.map((l) => {
           const photos = photosOf(l);
-          const idx = carousel[l.id] || 0;
+          const cardKey = l.offerId ? `${l.id}~${l.offerId}` : l.id;
+          const idx = carousel[cardKey] || 0;
           const photo = photos[idx % photos.length];
           const saved = bookmarksEnabled && isBookmarked?.(l.id);
           const isRangeBlocked = isDateRangeSelected && !isListingAvailableForRange(l.id, checkIn, checkOut);
           return (
-            <div key={l.id} className="card listing-card explore-card" style={{ overflow: 'hidden', display: 'flex', flexDirection: 'column', opacity: isRangeBlocked ? 0.82 : 1 }}>
+            <div key={cardKey} className="card listing-card explore-card" style={{ overflow: 'hidden', display: 'flex', flexDirection: 'column', opacity: isRangeBlocked ? 0.82 : 1 }}>
               <div className="listing-photo" style={{ position: 'relative', minHeight: 160, background: 'var(--paper)' }}>
                 {photo?.type === 'image' && photo.src ? (
                   <img
@@ -167,16 +182,16 @@ export default function ListingCatalogue({
                 )}
                 {photos.length > 1 && (
                   <>
-                    <button type="button" className="btn btn-ghost" style={{ position: 'absolute', left: 6, top: '50%', transform: 'translateY(-50%)', padding: '4px 8px' }} onClick={() => shift(l.id, -1, photos.length)} aria-label="Previous photo">‹</button>
-                    <button type="button" className="btn btn-ghost" style={{ position: 'absolute', right: 6, top: '50%', transform: 'translateY(-50%)', padding: '4px 8px' }} onClick={() => shift(l.id, 1, photos.length)} aria-label="Next photo">›</button>
-                    <span className="readonly-note" style={{ position: 'absolute', bottom: 6, right: 8, background: 'rgba(0,0,0,0.45)', color: '#fff', padding: '2px 6px', borderRadius: 6, fontSize: 11 }}>{idx + 1}/{photos.length}</span>
+                    <button type="button" className="btn btn-ghost" style={{ position: 'absolute', left: 6, top: '50%', transform: 'translateY(-50%)', padding: '4px 8px' }} onClick={() => shift(cardKey, -1, photos.length)} aria-label="Previous photo">‹</button>
+                    <button type="button" className="btn btn-ghost" style={{ position: 'absolute', right: 6, top: '50%', transform: 'translateY(-50%)', padding: '4px 8px' }} onClick={() => shift(cardKey, 1, photos.length)} aria-label="Next photo">›</button>
+                    <span className="readonly-note" style={{ position: 'absolute', bottom: 6, right: 8, background: 'rgba(0,0,0,0.75)', color: '#fff', padding: '2px 6px', borderRadius: 6, fontSize: 11 }}>{idx + 1}/{photos.length}</span>
                   </>
                 )}
                 {bookmarksEnabled && (
                   <button
                     type="button"
                     className="btn btn-ghost"
-                    aria-label={saved ? 'Remove bookmark' : 'Bookmark listing'}
+                    aria-label={saved ? 'Saved, remove bookmark' : 'Save listing to bookmarks'}
                     aria-pressed={!!saved}
                     onClick={() => onBookmark?.(l.id)}
                     style={{ position: 'absolute', top: 8, right: 8, padding: '4px 8px', background: 'rgba(255,255,255,0.9)' }}
@@ -187,7 +202,7 @@ export default function ListingCatalogue({
               </div>
               <div className="listing-body" style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 8 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
-                  <button className="chip-link listing-name" type="button" onClick={() => onOpenListing?.(l.id)} style={{ fontWeight: 600, fontSize: 15, textAlign: 'left' }}>{l.name}</button>
+                  <button className="chip-link listing-name" type="button" onClick={() => onOpenListing?.(l.id, l.offerId)} style={{ fontWeight: 600, fontSize: 15, textAlign: 'left' }}>{l.name}</button>
                   {isDateRangeSelected && (
                     <span className={`pill ${isRangeBlocked ? 'pill-warning' : 'pill-confirmed'}`} style={{ fontSize: 11 }}>
                       {isRangeBlocked ? 'Booked' : 'Available'}
@@ -197,19 +212,20 @@ export default function ListingCatalogue({
                 <div className="listing-meta">
                   {l.type || 'Property'} · {l.location || l.area || l.city || 'Location not listed'}
                 </div>
+                {l.listedBy && <div className="listing-meta">Listed by {l.listedBy}</div>}
                 <div className="listing-meta">
                   {l.occ ? `${l.occ} occupancy` : 'Flexible occupancy'} ·{' '}
                   {l.amenities?.length ? l.amenities.slice(0, 3).join(' · ') : 'Features not listed yet'}
                 </div>
                 <div className="listing-stats" style={{ marginTop: 'auto', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                  <span className="price-tag"><strong>${l.rate}</strong> / night</span>
+                  <span className="price-tag"><strong>{formatRate(l)}</strong> / night</span>
                   <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                     {onBookNow && (
-                      <button className="btn btn-primary" type="button" onClick={() => onBookNow(l.id)} style={{ padding: '5px 10px', fontSize: 12 }}>
+                      <button className="btn btn-primary" type="button" onClick={() => onBookNow(l.id, l.offerId)} style={{ padding: '5px 10px', fontSize: 12 }}>
                         Book now
                       </button>
                     )}
-                    <button className="btn btn-ghost" type="button" onClick={() => onOpenListing?.(l.id)} style={{ padding: '5px 10px', fontSize: 12 }}>View</button>
+                    <button className="btn btn-ghost" type="button" onClick={() => onOpenListing?.(l.id, l.offerId)} style={{ padding: '5px 10px', fontSize: 12 }}>View</button>
                   </div>
                 </div>
               </div>

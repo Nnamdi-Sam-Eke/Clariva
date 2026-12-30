@@ -1,0 +1,746 @@
+const crypto = require('crypto');
+const { initializeApp } = require('firebase-admin/app');
+const { getFirestore, FieldValue } = require('firebase-admin/firestore');
+const { HttpsError, onCall } = require('firebase-functions/v2/https');
+const {
+  PlanError, planCancel, planRequest, planResponse,
+} = require('./lib/links');
+const fieldTeams = require('./lib/invites');
+const pricing = require('./lib/pricing');
+
+initializeApp();
+const db = getFirestore();
+
+function requireAuth(request) {
+  if (!request.auth) throw new HttpsError('unauthenticated', 'Sign in to continue.');
+  return request.auth.uid;
+}
+
+async function getActor(uid) {
+  const snapshot = await db.collection('users').doc(uid).get();
+  if (!snapshot.exists) throw new HttpsError('permission-denied', 'Your account profile is missing.');
+  const profile = snapshot.data();
+  return {
+    uid,
+    role: profile.role,
+    profileId: profile.role === 'client'
+      ? profile.guestProfileId || uid
+      : profile.agentProfileId || profile.ownerProfileId || uid,
+  };
+}
+
+function validDateRange(checkIn, checkOut) {
+  if (typeof checkIn !== 'string'
+    || typeof checkOut !== 'string'
+    || !/^\d{4}-\d{2}-\d{2}$/.test(checkIn)
+    || !/^\d{4}-\d{2}-\d{2}$/.test(checkOut)
+    || checkIn >= checkOut) return false;
+  const parsedIn = new Date(`${checkIn}T00:00:00.000Z`);
+  const parsedOut = new Date(`${checkOut}T00:00:00.000Z`);
+  return parsedIn.toISOString().slice(0, 10) === checkIn
+    && parsedOut.toISOString().slice(0, 10) === checkOut;
+}
+
+function rangesOverlap(firstIn, firstOut, secondIn, secondOut) {
+  return firstIn < secondOut && firstOut > secondIn;
+}
+
+function canManageListing(actor, listing) {
+  return (['agent', 'subagent'].includes(actor.role)
+      && listing.agentId === actor.profileId)
+    || (actor.role === 'owner'
+      && (listing.ownerId === actor.profileId || listing.ownerUid === actor.uid));
+}
+
+async function assertNoOverlap(transaction, listingId, checkIn, checkOut, exceptId) {
+  const query = db.collection('reservations').where('listingId', '==', listingId);
+  const snapshot = await transaction.get(query);
+  const conflict = snapshot.docs.some((reservationDoc) => {
+    const reservation = reservationDoc.data();
+    return reservationDoc.id !== exceptId
+      && ['pending', 'confirmed'].includes(reservation.status)
+      && rangesOverlap(checkIn, checkOut, reservation.in, reservation.out);
+  });
+  if (conflict) {
+    throw new HttpsError('already-exists', 'Those dates overlap an existing booking. Choose another date range.');
+  }
+}
+
+exports.createReservation = onCall(async (request) => {
+  const uid = requireAuth(request);
+  const actor = await getActor(uid);
+  const {
+    listingId,
+    guestId,
+    guestName = '',
+    in: checkIn,
+    out: checkOut,
+    channel = 'Direct',
+    offlineBooking = false,
+    request: guestRequest = '',
+    guestCount = 1,
+  } = request.data || {};
+
+  if (!listingId || !validDateRange(checkIn, checkOut)
+    || typeof guestRequest !== 'string' || guestRequest.length > 500
+    || (guestName !== undefined && typeof guestName !== 'string')
+    || !Number.isInteger(guestCount) || guestCount < 1 || guestCount > 20) {
+    throw new HttpsError('invalid-argument', 'Provide a listing, valid dates, and a valid guest count.');
+  }
+  if (checkIn < new Date().toISOString().slice(0, 10)) {
+    throw new HttpsError('invalid-argument', 'Check-in dates must be today or later.');
+  }
+  if (offlineBooking && !['agent', 'subagent', 'owner'].includes(actor.role)) {
+    throw new HttpsError('permission-denied', 'Only a host or agent can add an offline reservation.');
+  }
+  if (!offlineBooking && (actor.role !== 'client' || guestId !== actor.profileId)) {
+    throw new HttpsError('permission-denied', 'You can only request a booking for your own client profile.');
+  }
+  const listingRef = db.collection('listings').doc(listingId);
+  const reservationRef = db.collection('reservations').doc();
+  let created;
+  await db.runTransaction(async (transaction) => {
+    const listingSnapshot = await transaction.get(listingRef);
+    if (!listingSnapshot.exists) throw new HttpsError('not-found', 'This listing is no longer available.');
+    const listing = listingSnapshot.data();
+    if (offlineBooking ? !canManageListing(actor, listing) : listing.published === false) {
+      throw new HttpsError('permission-denied', 'This listing is not available for this booking.');
+    }
+
+    await assertNoOverlap(transaction, listingId, checkIn, checkOut);
+    // The server, not the browser, decides availability and price: blocked nights, maintenance, minimum stay.
+    const [rulesSnapshot, blocksSnapshot] = await Promise.all([
+      transaction.get(db.collection('dayRules').where('listing', '==', listingId)),
+      transaction.get(db.collection('maintenanceBlocks').where('listing', '==', listingId)),
+    ]);
+    let booking;
+    try {
+      booking = pricing.planBooking({
+        listing: { ...listing, id: listingId },
+        rules: rulesSnapshot.docs.map((entry) => ({ ...entry.data(), id: entry.id })),
+        maintenance: blocksSnapshot.docs.map((entry) => entry.data()),
+        checkIn,
+        checkOut,
+        isGuest: !offlineBooking,
+      });
+    } catch (error) {
+      throw failFrom(error);
+    }
+    const now = new Date().toISOString();
+    created = {
+      listingId,
+      guestId: offlineBooking ? 'offline' : actor.profileId,
+      guestUid: offlineBooking ? '' : uid,
+      ...(offlineBooking ? { offlineGuestName: guestName.trim().slice(0, 100), offlineBooking: true } : {}),
+      agentId: listing.agentId || '',
+      ownerId: listing.ownerId || '',
+      in: checkIn,
+      out: checkOut,
+      channel: offlineBooking ? 'Offline' : channel,
+      status: offlineBooking ? 'confirmed' : 'pending',
+      paid: 0,
+      paidStatus: offlineBooking ? 'Offline' : 'Pending',
+      currency: booking.currency,
+      quote: booking.quote,
+      dateReserved: true,
+      request: guestRequest.trim() || (offlineBooking ? 'Offline reservation' : '—'),
+      guestCount,
+      tasks: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    transaction.set(reservationRef, created);
+    transaction.update(listingRef, {
+      bookingRevision: (Number(listing.bookingRevision) || 0) + 1,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+  });
+
+  return { id: reservationRef.id, reservation: created };
+});
+
+exports.decideReservation = onCall(async (request) => {
+  const uid = requireAuth(request);
+  const actor = await getActor(uid);
+  const { reservationId, decision } = request.data || {};
+  if (!reservationId || !['confirmed', 'rejected'].includes(decision)) {
+    throw new HttpsError('invalid-argument', 'Choose whether to accept or reject this request.');
+  }
+  if (!['agent', 'subagent', 'owner'].includes(actor.role)) {
+    throw new HttpsError('permission-denied', 'Only the listing team can decide booking requests.');
+  }
+
+  const reservationRef = db.collection('reservations').doc(reservationId);
+  let updated;
+  await db.runTransaction(async (transaction) => {
+    const reservationSnapshot = await transaction.get(reservationRef);
+    if (!reservationSnapshot.exists) throw new HttpsError('not-found', 'This booking request no longer exists.');
+    const reservation = reservationSnapshot.data();
+    const listingRef = db.collection('listings').doc(reservation.listingId);
+    const listingSnapshot = await transaction.get(listingRef);
+    const listing = listingSnapshot.data() || {};
+    if (!canManageListing(actor, listing)) {
+      throw new HttpsError('permission-denied', 'You cannot manage this booking.');
+    }
+    if (reservation.status !== 'pending') {
+      throw new HttpsError('failed-precondition', 'This request has already been handled.');
+    }
+
+    if (decision === 'confirmed') {
+      await assertNoOverlap(transaction, reservation.listingId, reservation.in, reservation.out, reservationId);
+    }
+    updated = { ...reservation, status: decision, updatedAt: new Date().toISOString() };
+    transaction.update(reservationRef, updated);
+    transaction.update(listingRef, {
+      bookingRevision: (Number(listing.bookingRevision) || 0) + 1,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+  });
+
+  return { id: reservationId, reservation: updated };
+});
+
+exports.updateReservation = onCall(async (request) => {
+  const uid = requireAuth(request);
+  const actor = await getActor(uid);
+  const { reservationId, changes } = request.data || {};
+  if (!reservationId || !changes || typeof changes !== 'object') {
+    throw new HttpsError('invalid-argument', 'A reservation and changes are required.');
+  }
+
+  const allowedFields = actor.role === 'client'
+    ? ['clientAction']
+    : ['tasks', 'clientAction', 'in', 'out', 'status', 'paid', 'paidStatus'];
+  const changedFields = allowedFields.filter((field) => Object.hasOwn(changes, field));
+  if (!changedFields.length || Object.keys(changes).some((field) => !allowedFields.includes(field)
+    && !['id', 'guest', 'guestId', 'listing', 'listingId', 'ownerId', 'agentId', 'guestUid', 'createdAt', 'updatedAt'].includes(field))) {
+    throw new HttpsError('invalid-argument', 'The requested reservation update contains unsupported fields.');
+  }
+
+  const reservationRef = db.collection('reservations').doc(reservationId);
+  let updated;
+  await db.runTransaction(async (transaction) => {
+    const reservationSnapshot = await transaction.get(reservationRef);
+    if (!reservationSnapshot.exists) throw new HttpsError('not-found', 'This reservation no longer exists.');
+    const reservation = reservationSnapshot.data();
+    const listingRef = db.collection('listings').doc(reservation.listingId);
+    const listingSnapshot = await transaction.get(listingRef);
+    const listing = listingSnapshot.data() || {};
+    const isClientOwner = actor.role === 'client'
+      && reservation.guestId === actor.profileId
+      && changes.clientAction?.status === 'pending';
+    const isHost = ['agent', 'subagent', 'owner'].includes(actor.role)
+      && canManageListing(actor, listing);
+    if (!isClientOwner && !isHost) {
+      throw new HttpsError('permission-denied', 'You cannot update this reservation.');
+    }
+    if (isClientOwner && changedFields.some((field) => field !== 'clientAction')) {
+      throw new HttpsError('permission-denied', 'Clients may only request a change or cancellation.');
+    }
+    if (isClientOwner) {
+      const action = changes.clientAction;
+      if (!['cancellation', 'date-change'].includes(action.type)
+        || typeof action.requestedAt !== 'string'
+        || (action.type === 'date-change'
+          && (!validDateRange(action.in, action.out)
+            || action.in < new Date().toISOString().slice(0, 10)))) {
+        throw new HttpsError('invalid-argument', 'Provide a valid cancellation or date-change request.');
+      }
+    }
+    if (isHost && changedFields.includes('status')
+      && !['pending', 'confirmed', 'rejected', 'cancelled'].includes(changes.status)) {
+      throw new HttpsError('invalid-argument', 'Choose a valid reservation status.');
+    }
+    if (isHost && changedFields.includes('tasks')
+      && (!Array.isArray(changes.tasks) || changes.tasks.length > 100
+        || changes.tasks.some((task) => !task || typeof task.t !== 'string' || typeof task.done !== 'boolean'))) {
+      throw new HttpsError('invalid-argument', 'Reservation tasks have an invalid format.');
+    }
+    if (isHost && changedFields.includes('clientAction')
+      && !['approved', 'rejected', 'pending'].includes(changes.clientAction?.status)) {
+      throw new HttpsError('invalid-argument', 'Choose a valid client request status.');
+    }
+
+    updated = { ...reservation };
+    changedFields.forEach((field) => { updated[field] = changes[field]; });
+    updated.updatedAt = new Date().toISOString();
+    if (changedFields.includes('clientAction') && changes.clientAction?.type === 'date-change') {
+      if (!validDateRange(changes.clientAction.in, changes.clientAction.out)) {
+        throw new HttpsError('invalid-argument', 'Choose a valid date range.');
+      }
+    }
+
+    const nextIn = updated.status === 'confirmed' || updated.status === 'pending'
+      ? updated.in
+      : '';
+    const datesChanged = updated.in !== reservation.in || updated.out !== reservation.out;
+    const activatesReservation = ['confirmed', 'pending'].includes(updated.status)
+      && (reservation.status !== updated.status || datesChanged);
+    if (activatesReservation && nextIn) {
+      await assertNoOverlap(transaction, reservation.listingId, updated.in, updated.out, reservationId);
+      transaction.update(listingRef, {
+        bookingRevision: (Number(listing.bookingRevision) || 0) + 1,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
+    transaction.update(reservationRef, updated);
+  });
+
+  return { id: reservationId, reservation: updated };
+});
+
+exports.createSharedCatalogue = onCall(async (request) => {
+  const uid = requireAuth(request);
+  const actor = await getActor(uid);
+  if (!['agent', 'subagent', 'owner'].includes(actor.role)) {
+    throw new HttpsError('permission-denied', 'Only owners and agents can share a catalogue.');
+  }
+
+  const creatorRole = actor.role === 'owner' ? 'owner' : 'agent';
+  const listingField = creatorRole === 'owner' ? 'ownerId' : 'agentId';
+  const listings = await db.collection('listings')
+    .where(listingField, '==', actor.profileId)
+    .get();
+  if (!listings.docs.some((listing) => listing.data().published !== false)) {
+    throw new HttpsError('failed-precondition', 'Add a published listing before sharing your catalogue.');
+  }
+
+  const existing = await db.collection('sharedCatalogues')
+    .where('creatorUid', '==', uid)
+    .get();
+  const matchingShare = existing.docs.find((share) => (
+    share.data().creatorRole === creatorRole
+    && share.data().profileId === actor.profileId
+  ));
+  if (matchingShare) {
+    await matchingShare.ref.update({ updatedAt: new Date().toISOString() });
+    return { token: matchingShare.id };
+  }
+
+  const share = await db.collection('sharedCatalogues').add({
+    creatorUid: uid,
+    creatorRole,
+    profileId: actor.profileId,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  });
+  return { token: share.id };
+});
+
+exports.getSharedCatalogue = onCall(async (request) => {
+  const { token } = request.data || {};
+  if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{10,128}$/.test(token)) {
+    throw new HttpsError('invalid-argument', 'This catalogue link is invalid.');
+  }
+
+  const share = await db.collection('sharedCatalogues').doc(token).get();
+  if (!share.exists) {
+    throw new HttpsError('not-found', 'This catalogue link is no longer available.');
+  }
+
+  const { creatorRole, profileId } = share.data();
+  if (!['agent', 'owner'].includes(creatorRole) || typeof profileId !== 'string') {
+    throw new HttpsError('failed-precondition', 'This catalogue link is no longer available.');
+  }
+  const listingField = creatorRole === 'owner' ? 'ownerId' : 'agentId';
+  const listings = await db.collection('listings')
+    .where(listingField, '==', profileId)
+    .get();
+  const publishedListings = listings.docs
+    .map((listing) => ({ id: listing.id, ...listing.data() }))
+    .filter((listing) => listing.published !== false)
+    .map((listing) => ({
+      id: listing.id,
+      name: typeof listing.name === 'string' ? listing.name : 'Stay',
+      type: typeof listing.type === 'string' ? listing.type : 'Property',
+      rate: Number(listing.rate) || 0,
+      currency: listing.currency === 'NGN' ? 'NGN' : 'USD',
+      location: typeof listing.location === 'string'
+        ? listing.location
+        : typeof listing.area === 'string' ? listing.area : '',
+      ...(typeof listing.occ === 'string' ? { occ: listing.occ } : {}),
+      amenities: Array.isArray(listing.amenities)
+        ? listing.amenities.filter((amenity) => typeof amenity === 'string').slice(0, 20)
+        : [],
+      photos: Array.isArray(listing.photos)
+        ? listing.photos.slice(0, 20).map((photo) => ({
+          type: photo?.type === 'image' ? 'image' : 'placeholder',
+          ...(typeof photo?.src === 'string' ? { src: photo.src } : {}),
+          ...(typeof photo?.label === 'string' ? { label: photo.label } : {}),
+        }))
+        : [],
+    }));
+
+  return {
+    title: 'Shared stays',
+    subtitle: 'Browse this property catalogue and save places for later.',
+    listings: publishedListings,
+  };
+});
+
+// ——— Owner <-> agent management links ———
+// Clients can read their own links but never write them: every change goes through these functions,
+// because accepting a request also changes the owner's listings, which an agent may not write directly.
+
+function failFrom(error) {
+  if (error instanceof HttpsError) return error;
+  if (error instanceof PlanError) return new HttpsError(error.code, error.message);
+  throw error;
+}
+
+async function agentExists(agentId) {
+  const direct = await db.collection('users').doc(agentId).get();
+  if (direct.exists && direct.data().role === 'agent') return true;
+  const byProfile = await db.collection('users').where('agentProfileId', '==', agentId).limit(1).get();
+  return byProfile.docs.some((entry) => entry.data().role === 'agent');
+}
+
+exports.requestAgentManagement = onCall(async (request) => {
+  const uid = requireAuth(request);
+  const actor = await getActor(uid);
+  const { agentId, listingIds, message } = request.data || {};
+  try {
+    const listingsById = {};
+    if (Array.isArray(listingIds) && listingIds.length <= 25) {
+      const snapshots = await Promise.all(listingIds.filter((id) => typeof id === 'string' && id)
+        .map((id) => db.collection('listings').doc(id).get()));
+      snapshots.forEach((entry) => { if (entry.exists) listingsById[entry.id] = entry.data(); });
+    }
+    const existing = await db.collection('agentLinks').where('ownerId', '==', actor.profileId).get();
+    const linkRef = db.collection('agentLinks').doc();
+    const link = planRequest({
+      actor,
+      agentId,
+      listingIds,
+      message,
+      listingsById,
+      existingLinks: existing.docs.map((entry) => entry.data()),
+      agentExists: typeof agentId === 'string' && agentId ? await agentExists(agentId) : false,
+      now: new Date().toISOString(),
+      newId: linkRef.id,
+    });
+    await linkRef.set(link);
+    return { id: linkRef.id };
+  } catch (error) {
+    throw failFrom(error);
+  }
+});
+
+exports.cancelAgentLink = onCall(async (request) => {
+  const uid = requireAuth(request);
+  const actor = await getActor(uid);
+  const { linkId } = request.data || {};
+  if (typeof linkId !== 'string' || !linkId) throw new HttpsError('invalid-argument', 'Choose a request to cancel.');
+  const linkRef = db.collection('agentLinks').doc(linkId);
+  try {
+    await db.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(linkRef);
+      const change = planCancel({
+        actor, link: snapshot.exists ? snapshot.data() : null, now: new Date().toISOString(),
+      });
+      transaction.update(linkRef, change);
+    });
+    return { ok: true };
+  } catch (error) {
+    throw failFrom(error);
+  }
+});
+
+exports.respondToAgentLink = onCall(async (request) => {
+  const uid = requireAuth(request);
+  const actor = await getActor(uid);
+  const { linkId, accept } = request.data || {};
+  if (typeof linkId !== 'string' || !linkId || typeof accept !== 'boolean') {
+    throw new HttpsError('invalid-argument', 'Choose a request and whether to accept it.');
+  }
+  const linkRef = db.collection('agentLinks').doc(linkId);
+  try {
+    await db.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(linkRef);
+      const link = snapshot.exists ? { ...snapshot.data(), id: snapshot.id } : null;
+      const listingsById = {};
+      let ownerLinks = [];
+      if (link && accept) {
+        const listingSnapshots = await Promise.all((link.listingIds || []).map((id) => transaction.get(db.collection('listings').doc(id))));
+        listingSnapshots.forEach((entry) => { if (entry.exists) listingsById[entry.id] = entry.data(); });
+        const pending = await transaction.get(db.collection('agentLinks')
+          .where('ownerId', '==', link.ownerId).where('status', '==', 'pending'));
+        ownerLinks = pending.docs.map((entry) => ({ ...entry.data(), id: entry.id }));
+      }
+      const now = new Date().toISOString();
+      const plan = planResponse({
+        actor, link, accept, listingsById, ownerLinks, now,
+      });
+      transaction.update(linkRef, plan.linkUpdate);
+      plan.listingUpdates.forEach(({ id, agentId }) => transaction.update(db.collection('listings').doc(id), { agentId, updatedAt: now }));
+      plan.endedLinkIds.forEach((id) => transaction.update(db.collection('agentLinks').doc(id), { status: 'ended', respondedAt: now }));
+    });
+    return { ok: true };
+  } catch (error) {
+    throw failFrom(error);
+  }
+});
+
+// ——— Field-worker invites and team links ———
+// Every field worker has their own account. Invites and links are read by the people involved and changed
+// only by these functions, because joining or leaving a team touches several people's documents.
+
+async function findAccount(role, profileId) {
+  if (typeof profileId !== 'string' || !profileId) return null;
+  const direct = await db.collection('users').doc(profileId).get();
+  if (direct.exists && direct.data().role === role) return direct.data();
+  const field = { owner: 'ownerProfileId', agent: 'agentProfileId', field: 'fieldProfileId' }[role];
+  const found = await db.collection('users').where(field, '==', profileId).limit(1).get();
+  return found.empty ? null : found.docs[0].data();
+}
+
+const safeIdPart = (value) => String(value).replace(/[^A-Za-z0-9_-]/g, '_');
+const validToken = (token) => typeof token === 'string' && token.length >= 20 && token.length <= 64;
+async function inviteByToken(token) {
+  const found = await db.collection('invites').where('token', '==', token).limit(1).get();
+  return found.empty ? null : found.docs[0];
+}
+
+exports.createFieldInvite = onCall(async (request) => {
+  const uid = requireAuth(request);
+  const actor = await getActor(uid);
+  const { label, roleTitle } = request.data || {};
+  try {
+    const ref = db.collection('invites').doc();
+    const invite = fieldTeams.planCreateInvite({
+      actor, label, roleTitle, token: crypto.randomBytes(18).toString('base64url'), now: new Date().toISOString(),
+    });
+    await ref.set(invite);
+    return { id: ref.id, ...invite };
+  } catch (error) {
+    throw failFrom(error);
+  }
+});
+
+// Anyone holding the link may look at it, signed in or not, so this returns nothing that identifies an account.
+exports.getFieldInvite = onCall(async (request) => {
+  const { token } = request.data || {};
+  if (!validToken(token)) throw new HttpsError('not-found', 'This invite link is not valid.');
+  try {
+    const snapshot = await inviteByToken(token);
+    const invite = snapshot ? snapshot.data() : null;
+    const inviter = invite ? await findAccount(invite.inviterRole, invite.inviterId) : null;
+    return fieldTeams.planGetInvite({ invite, inviterName: inviter && inviter.name, now: new Date().toISOString() });
+  } catch (error) {
+    throw failFrom(error);
+  }
+});
+
+exports.revokeFieldInvite = onCall(async (request) => {
+  const uid = requireAuth(request);
+  const actor = await getActor(uid);
+  const { inviteId } = request.data || {};
+  if (typeof inviteId !== 'string' || !inviteId) throw new HttpsError('invalid-argument', 'Choose an invite to cancel.');
+  const ref = db.collection('invites').doc(inviteId);
+  try {
+    await db.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(ref);
+      transaction.update(ref, fieldTeams.planRevokeInvite({ actor, invite: snapshot.exists ? snapshot.data() : null }));
+    });
+    return { ok: true };
+  } catch (error) {
+    throw failFrom(error);
+  }
+});
+
+exports.acceptFieldInvite = onCall(async (request) => {
+  const uid = requireAuth(request);
+  const actor = await getActor(uid);
+  const { token } = request.data || {};
+  if (!validToken(token)) throw new HttpsError('not-found', 'This invite link is not valid.');
+  try {
+    const found = await inviteByToken(token);
+    const userSnapshot = await db.collection('users').doc(uid).get();
+    const inviterAccount = found ? await findAccount(found.data().inviterRole, found.data().inviterId) : null;
+    const inviterName = (inviterAccount && inviterAccount.name) || '';
+    await db.runTransaction(async (transaction) => {
+      const fresh = found ? await transaction.get(found.ref) : null;
+      const invite = fresh && fresh.exists ? { ...fresh.data(), id: fresh.id } : null;
+      let linkRef = null;
+      let existingLink = null;
+      if (invite) {
+        linkRef = db.collection('fieldLinks').doc(`${safeIdPart(invite.inviterRole)}_${safeIdPart(invite.inviterId)}_${safeIdPart(actor.profileId)}`);
+        const linkSnapshot = await transaction.get(linkRef);
+        existingLink = linkSnapshot.exists ? linkSnapshot.data() : null;
+      }
+      const plan = fieldTeams.planAcceptInvite({
+        actor,
+        emailVerified: request.auth.token && request.auth.token.email_verified === true,
+        invite,
+        staffName: userSnapshot.exists ? userSnapshot.data().name : '',
+        inviterName,
+        existingLink,
+        now: new Date().toISOString(),
+      });
+      transaction.update(found.ref, plan.inviteUpdate);
+      if (plan.link) transaction.set(linkRef, plan.link);
+    });
+    return { ok: true, inviterName: inviterName || 'your host' };
+  } catch (error) {
+    throw failFrom(error);
+  }
+});
+
+// The owner or agent removes a worker, or the worker leaves. Jobs that team gave the worker go back to unassigned.
+exports.removeFieldLink = onCall(async (request) => {
+  const uid = requireAuth(request);
+  const actor = await getActor(uid);
+  const { linkId } = request.data || {};
+  if (typeof linkId !== 'string' || !linkId) throw new HttpsError('invalid-argument', 'Choose a team member to remove.');
+  const linkRef = db.collection('fieldLinks').doc(linkId);
+  try {
+    const linkSnapshot = await linkRef.get();
+    const link = linkSnapshot.exists ? { ...linkSnapshot.data(), id: linkSnapshot.id } : null;
+    const { by } = fieldTeams.planRemoveLink({ actor, link });
+
+    const owned = link.principalRole === 'owner'
+      ? await db.collection('listings').where('ownerId', '==', link.principalId).get()
+      : await db.collection('listings').where('agentId', '==', link.principalId).get();
+    const homeIds = fieldTeams.homesFor(link, owned.docs.map((entry) => ({ ...entry.data(), id: entry.id })));
+    const taskSnapshot = await db.collection('ownerTasks').where('assigneeId', '==', link.staffId).get();
+    const reservations = [];
+    for (let start = 0; start < homeIds.length; start += 10) {
+      // eslint-disable-next-line no-await-in-loop
+      const chunk = await db.collection('reservations').where('listingId', 'in', homeIds.slice(start, start + 10)).get();
+      chunk.docs.forEach((entry) => reservations.push({ ...entry.data(), id: entry.id }));
+    }
+    const plan = fieldTeams.planRelease({
+      staffId: link.staffId,
+      homeIds,
+      tasks: taskSnapshot.docs.map((entry) => ({ ...entry.data(), id: entry.id })),
+      reservations,
+    });
+
+    const now = new Date().toISOString();
+    const writes = [
+      ...plan.taskUpdates.map(({ id, change }) => (batch) => batch.update(db.collection('ownerTasks').doc(id), { ...change, updatedAt: now })),
+      ...plan.reservationUpdates.map(({ id, tasks }) => (batch) => batch.update(db.collection('reservations').doc(id), { tasks, updatedAt: now })),
+      (batch) => batch.delete(linkRef),
+    ];
+    for (let start = 0; start < writes.length; start += 400) {
+      const batch = db.batch();
+      writes.slice(start, start + 400).forEach((write) => write(batch));
+      // eslint-disable-next-line no-await-in-loop
+      await batch.commit();
+    }
+    return { ok: true, by, released: plan.released };
+  } catch (error) {
+    throw failFrom(error);
+  }
+});
+
+// ——— Day rules, maintenance blocks and the calendar guests see ———
+// dayRules and maintenanceBlocks are read and written only through these functions. They carry private notes
+// (why a night was blocked, who is working on the property), so guests get a stripped-down calendar instead.
+
+const MANAGER_ROLES = ['agent', 'subagent', 'owner'];
+
+async function manageableListing(actor, listingId) {
+  if (typeof listingId !== 'string' || !listingId) throw new HttpsError('invalid-argument', 'Choose a property.');
+  const snapshot = await db.collection('listings').doc(listingId).get();
+  if (!snapshot.exists) throw new HttpsError('not-found', 'This property no longer exists.');
+  const listing = { ...snapshot.data(), id: snapshot.id };
+  if (!MANAGER_ROLES.includes(actor.role) || !canManageListing(actor, listing)) {
+    throw new HttpsError('permission-denied', 'You can only change the calendar of a property you manage.');
+  }
+  return listing;
+}
+
+const idsOf = (list) => (Array.isArray(list) ? list.filter((id) => typeof id === 'string' && id) : []);
+async function docsByIds(collection, ids) {
+  const unique = [...new Set(ids)].slice(0, 300);
+  if (unique.length === 0) return [];
+  const snapshots = await db.getAll(...unique.map((id) => db.collection(collection).doc(id)));
+  return snapshots.filter((entry) => entry.exists).map((entry) => ({ ...entry.data(), id: entry.id }));
+}
+const stayRanges = (snapshot) => snapshot.docs.map((entry) => entry.data())
+  .filter((stay) => ['pending', 'confirmed'].includes(stay.status))
+  .map((stay) => ({ in: stay.in, out: stay.out }));
+
+exports.getListingCalendars = onCall(async (request) => {
+  const uid = requireAuth(request);
+  const actor = await getActor(uid);
+  const { listingIds } = request.data || {};
+  if (!Array.isArray(listingIds) || listingIds.length === 0 || listingIds.length > 20 || !listingIds.every((id) => typeof id === 'string' && id)) {
+    throw new HttpsError('invalid-argument', 'Ask for between 1 and 20 properties at a time.');
+  }
+  const calendars = {};
+  await Promise.all([...new Set(listingIds)].map(async (id) => {
+    const listingSnapshot = await db.collection('listings').doc(id).get();
+    if (!listingSnapshot.exists) return;
+    const listing = listingSnapshot.data();
+    const canManage = MANAGER_ROLES.includes(actor.role) && canManageListing(actor, listing);
+    if (!canManage && listing.published === false) return;
+    const [rules, blocks, stays] = await Promise.all([
+      db.collection('dayRules').where('listing', '==', id).get(),
+      db.collection('maintenanceBlocks').where('listing', '==', id).get(),
+      db.collection('reservations').where('listingId', '==', id).get(),
+    ]);
+    calendars[id] = pricing.calendarFor({
+      canManage,
+      rules: rules.docs.map((entry) => ({ ...entry.data(), id: entry.id })),
+      maintenance: blocks.docs.map((entry) => ({ ...entry.data(), id: entry.id })),
+      stays: stayRanges(stays),
+    });
+  }));
+  return { calendars };
+});
+
+exports.saveDayRules = onCall(async (request) => {
+  const uid = requireAuth(request);
+  const actor = await getActor(uid);
+  const { listingId, set, remove } = request.data || {};
+  try {
+    const listing = await manageableListing(actor, listingId);
+    const current = await db.collection('dayRules').where('listing', '==', listingId).get();
+    const named = await docsByIds('dayRules', [...(Array.isArray(set) ? set.map((rule) => rule && rule.id) : []), ...idsOf(remove)].filter((id) => typeof id === 'string'));
+    const existing = [...current.docs.map((entry) => ({ ...entry.data(), id: entry.id })), ...named];
+    const plan = pricing.planSaveRules({
+      listing, set, remove, existing, count: current.size,
+    });
+    const batch = db.batch();
+    plan.upserts.forEach((rule) => batch.set(db.collection('dayRules').doc(rule.id), rule));
+    plan.removals.forEach((id) => batch.delete(db.collection('dayRules').doc(id)));
+    await batch.commit();
+    return { saved: plan.upserts.length, removed: plan.removals.length };
+  } catch (error) {
+    throw failFrom(error);
+  }
+});
+
+exports.saveMaintenanceBlocks = onCall(async (request) => {
+  const uid = requireAuth(request);
+  const actor = await getActor(uid);
+  const { listingId, set, remove } = request.data || {};
+  try {
+    const listing = await manageableListing(actor, listingId);
+    const [current, stays] = await Promise.all([
+      db.collection('maintenanceBlocks').where('listing', '==', listingId).get(),
+      db.collection('reservations').where('listingId', '==', listingId).get(),
+    ]);
+    const named = await docsByIds('maintenanceBlocks', [...(Array.isArray(set) ? set.map((block) => block && block.id) : []), ...idsOf(remove)].filter((id) => typeof id === 'string'));
+    const existing = [...current.docs.map((entry) => ({ ...entry.data(), id: entry.id })), ...named];
+    const plan = pricing.planSaveBlocks({
+      actor,
+      listing,
+      set,
+      remove,
+      existing,
+      count: current.size,
+      stays: [...stayRanges(stays), ...current.docs.map((entry) => ({ in: entry.data().in, out: entry.data().out }))],
+      now: new Date().toISOString(),
+    });
+    const batch = db.batch();
+    plan.upserts.forEach((block) => batch.set(db.collection('maintenanceBlocks').doc(block.id), block));
+    plan.removals.forEach((id) => batch.delete(db.collection('maintenanceBlocks').doc(id)));
+    await batch.commit();
+    return { saved: plan.upserts.length, removed: plan.removals.length };
+  } catch (error) {
+    throw failFrom(error);
+  }
+});

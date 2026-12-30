@@ -1,6 +1,10 @@
 import { useState } from 'react';
 import { CANCELLATION_POLICIES } from '../lib/policies';
+import {
+  CURRENCIES, CURRENCY_CODES, LEGACY_CURRENCY, NEW_LISTING_CURRENCY, NEW_LISTING_RATE, isCurrency,
+} from '../lib/money';
 import { buildAgentExport } from '../lib/agentSettings';
+import { todayISO } from '../lib/today';
 
 function downloadJson(filename, data) {
   if (typeof URL === 'undefined' || !URL.createObjectURL) return false;
@@ -25,6 +29,7 @@ export default function AgentSettingsView({ context }) {
   const {
     currentAgent, agentProfile = {}, agentSettings = {}, saveAgentProfessionalProfile, saveAgentListingDefaults,
     openProfile, go, listings, reservations, dayRules, agentReviews, setStatusMessage,
+    showSetupGuide,
   } = context;
   const defaults = agentSettings[currentAgent]?.listingDefaults || {};
 
@@ -38,7 +43,8 @@ export default function AgentSettingsView({ context }) {
   });
   const [profileMsg, setProfileMsg] = useState({ type: '', text: '' });
   const [form, setForm] = useState({
-    rate: String(defaults.rate ?? 100),
+    currency: isCurrency(defaults.currency) ? defaults.currency : (defaults.rate === undefined ? NEW_LISTING_CURRENCY : LEGACY_CURRENCY),
+    rate: String(defaults.rate ?? NEW_LISTING_RATE),
     cleaningFee: String(defaults.cleaningFee ?? 0),
     minNights: String(defaults.minNights ?? 1),
     cancellationPolicy: defaults.cancellationPolicy || 'flexible',
@@ -65,7 +71,7 @@ export default function AgentSettingsView({ context }) {
       agent: { id: currentAgent, name: profile.name || agentProfile.name || currentAgent },
       listings, reservations, dayRules, reviews: agentReviews,
     });
-    const stamp = new Date().toISOString().slice(0, 10);
+    const stamp = todayISO();
     const ok = downloadJson(`clariva-export-${stamp}.json`, data);
     setStatusMessage(ok ? 'Your data was downloaded.' : 'Downloads are not available in this browser.');
   };
@@ -113,10 +119,15 @@ export default function AgentSettingsView({ context }) {
           <h2>Defaults for new listings</h2>
           <p className="readonly-note">Every property you add starts with these. You can still change each one in its listing.</p>
           <div className="settings-form">
-            <label className="day-controls-field">Nightly price ($)
+            <label className="day-controls-field">Default currency
+                <select className="drawer-input" value={form.currency} onChange={onForm('currency')}>
+                  {CURRENCY_CODES.map((code) => <option key={code} value={code}>{CURRENCIES[code].label}</option>)}
+                </select>
+              </label>
+              <label className="day-controls-field">Nightly price
               <input className="drawer-input" type="number" min="1" value={form.rate} onChange={onForm('rate')} />
             </label>
-            <label className="day-controls-field">Cleaning fee ($)
+            <label className="day-controls-field">Cleaning fee
               <input className="drawer-input" type="number" min="0" value={form.cleaningFee} onChange={onForm('cleaningFee')} />
             </label>
             <label className="day-controls-field">Minimum stay (nights)
@@ -140,6 +151,21 @@ export default function AgentSettingsView({ context }) {
           <h2>Notifications</h2>
           <p className="readonly-note">Choose which alerts you want to see.</p>
           <div><button className="btn btn-ghost" type="button" onClick={() => go('notif-settings')}>Open notification settings</button></div>
+        </section>
+
+        <section className="card settings-card" aria-label="Setup guide">
+          <h2>Setup guide</h2>
+          <p className="readonly-note">A short checklist on your home screen that ticks itself off as you set things up.</p>
+          <button type="button" className="btn btn-ghost" onClick={showSetupGuide}>Show setup guide</button>
+        </section>
+
+        <section className="card settings-card" aria-label="Legal">
+          <h2>Legal</h2>
+          <p className="readonly-note">
+            <a href="?page=terms" target="_blank" rel="noopener noreferrer">Terms of Service<span className="sr-only"> (opens in a new tab)</span></a>
+            {' · '}
+            <a href="?page=privacy" target="_blank" rel="noopener noreferrer">Privacy Policy<span className="sr-only"> (opens in a new tab)</span></a>
+          </p>
         </section>
 
         <section className="card settings-card" aria-label="Your data">

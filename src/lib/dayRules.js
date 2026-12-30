@@ -9,6 +9,8 @@
  * A rule with a `season` name and `yearly: true` repeats every year (month/day based).
  */
 
+import { checkAmount, formatMoney, listingCurrency } from './money';
+
 const DAY_MS = 86400000;
 
 export const RULE_KINDS = ['block', 'rate', 'minstay'];
@@ -49,14 +51,14 @@ export function isRuleArray(value) {
 }
 
 /** Validates user input for a new rule. Returns an error message, or '' when valid. */
-export function validateRuleInput({ kind, in: start, out: end, rate, minNights, season }) {
+export function validateRuleInput({ kind, in: start, out: end, rate, minNights, season, currency }) {
   if (!RULE_KINDS.includes(kind)) return 'Choose what to do with these dates.';
   if (!start || !end || !ISO_PATTERN.test(start) || !ISO_PATTERN.test(end)) return 'Choose a start and end date.';
   if (start >= end) return 'The end date must be after the start date.';
   if (nightsBetween(start, end) > 800) return 'A single rule can cover at most 800 nights.';
   if (kind === 'rate') {
-    const value = Number(rate);
-    if (!Number.isFinite(value) || value < 1 || value > 100000) return 'Enter a nightly price between 1 and 100,000.';
+    const problem = checkAmount(rate, currency, { label: 'nightly price' });
+    if (problem) return problem;
   }
   if (kind === 'minstay') {
     const value = Number(minNights);
@@ -134,14 +136,22 @@ export function blockedNights(listing, checkIn, checkOut, rules = []) {
   return nights;
 }
 
-/** Nightly rates for a stay plus the totals the booking screen shows. */
-export function priceStay(listing, checkIn, checkOut, rules = []) {
+/**
+ * Nightly rates for a stay plus the totals the booking screen shows. With `markupPercent` (a partner
+ * agent's markup) each night is sold at the owner's rate plus that percentage, rounded to whole units of the listing's currency;
+ * the cleaning fee is never marked up.
+ */
+export function priceStay(listing, checkIn, checkOut, rules = [], { markupPercent = 0 } = {}) {
   const nights = [];
   for (let iso = checkIn; iso < checkOut; iso = addDays(iso, 1)) {
     const day = resolveDay(listing, iso, rules);
-    nights.push({ date: iso, rate: day.rate, custom: day.customRate });
+    const rate = markupPercent ? Math.round(day.rate * (1 + markupPercent / 100)) : day.rate;
+    nights.push({
+      date: iso, rate, ownerRate: day.rate, custom: day.customRate,
+    });
   }
   const subtotal = nights.reduce((sum, night) => sum + night.rate, 0);
+  const ownerSubtotal = nights.reduce((sum, night) => sum + night.ownerRate, 0);
   const cleaningFee = Number(listing.cleaningFee) || 0;
   const groups = [];
   nights.forEach((night) => {
@@ -149,7 +159,10 @@ export function priceStay(listing, checkIn, checkOut, rules = []) {
     if (last && last.rate === night.rate) last.count += 1;
     else groups.push({ rate: night.rate, count: 1 });
   });
-  return { nights, groups, subtotal, cleaningFee, total: subtotal + cleaningFee, count: nights.length };
+  return {
+    nights, groups, subtotal, ownerSubtotal, cleaningFee, total: subtotal + cleaningFee, count: nights.length,
+    currency: listingCurrency(listing),
+  };
 }
 
 /**
@@ -169,11 +182,11 @@ export function checkStayRules(listing, checkIn, checkOut, rules = [], { enforce
 }
 
 /** One-line description of a rule for lists. */
-export function describeRule(rule) {
+export function describeRule(rule, currency) {
   const span = `${rule.in} → ${rule.out}`;
   const what = rule.kind === 'block'
     ? 'Blocked'
-    : rule.kind === 'rate' ? `$${rule.rate} / night` : `${rule.minNights}-night minimum`;
+    : rule.kind === 'rate' ? `${formatMoney(rule.rate, currency)} / night` : `${rule.minNights}-night minimum`;
   const name = rule.season ? `${rule.season} · ` : rule.source === 'ics' ? 'Imported · ' : '';
   return `${name}${what} · ${span}${rule.yearly ? ' · every year' : ''}`;
 }

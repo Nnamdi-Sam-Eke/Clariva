@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import DayControls from './DayControls';
 import IcalImportPanel from './IcalImportPanel';
 import { resolveDay } from '../lib/dayRules';
+import { formatMoney, listingCurrency } from '../lib/money';
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const DAY_MS = 86400000;
@@ -251,7 +252,7 @@ export default function CalendarView({
                     <span className="acal-num">{date.getDate() === 1 ? date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : date.getDate()}</span>
                     {resolved && !blocked && resolved.rate ? (
                       <span className={`acal-price${resolved.customRate ? ' custom' : ''}`} aria-hidden="true">
-                        ${resolved.rate}{resolved.minNights > 1 ? <small className="acal-min"> · {resolved.minNights}n min</small> : null}
+                        {formatMoney(resolved.rate, listingCurrency(single))}{resolved.minNights > 1 ? <small className="acal-min"> · {resolved.minNights}n min</small> : null}
                       </span>
                     ) : null}
                   </div>

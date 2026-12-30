@@ -115,3 +115,29 @@ export function acceptInvite({
     isNewLink: !existing,
   };
 }
+
+/**
+ * When a worker leaves (or is removed from) a team, jobs the team gave them go back to unassigned.
+ * Only jobs on that team's homes change; jobs from the worker's other teams stay theirs.
+ */
+export function releaseJobs({ reservations, ownerTasks }, staffId, listingIds) {
+  const homes = new Set(listingIds);
+  let released = 0;
+  const nextReservations = reservations.map((reservation) => {
+    if (!homes.has(reservation.listing) || !(reservation.tasks || []).some((task) => task.assignee === staffId)) return reservation;
+    return {
+      ...reservation,
+      tasks: reservation.tasks.map((task) => {
+        if (task.assignee !== staffId) return task;
+        released += 1;
+        return { ...task, assignee: undefined };
+      }),
+    };
+  });
+  const nextTasks = ownerTasks.map((task) => {
+    if (task.assigneeId !== staffId || !homes.has(task.listingId)) return task;
+    released += 1;
+    return { ...task, assigneeId: null, assigneeUid: null, assigneeName: null };
+  });
+  return { reservations: nextReservations, ownerTasks: nextTasks, released };
+}

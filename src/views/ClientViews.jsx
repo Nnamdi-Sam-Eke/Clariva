@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
+import { formatMoney, formatRate, reservationCurrency } from '../lib/money';
 import Icon from '../components/Icon';
 import ProfileAvatar from '../components/ProfileAvatar';
 import ListingCatalogue from '../components/ListingCatalogue';
+import { cancellationInfo, describeCancellation, policyFor } from '../lib/policies';
+import { todayISO } from '../lib/today';
 
 function ClientNotificationList({ notifications = [], markClientNotificationRead }) {
   if (!notifications.length) return null;
@@ -40,11 +43,11 @@ function ClientNotificationList({ notifications = [], markClientNotificationRead
 function ClientStayCard({ reservation, listing, fmtDate, dayIndex, go, openListing, requestClientReservationAction, reviews, submitStayReview, downloadICal }) {
   const [requestType, setRequestType] = useState('');
   const [isReviewFormOpen, setIsReviewFormOpen] = useState(false);
-  const isUpcoming = reservation.out >= new Date().toISOString().slice(0, 10);
+  const isUpcoming = reservation.out >= todayISO();
   const canManage = reservation.status === 'confirmed'
     && isUpcoming
     && reservation.clientAction?.status !== 'pending';
-  const isPastStay = reservation.out < new Date().toISOString().slice(0, 10);
+  const isPastStay = reservation.out < todayISO();
   const nights = Math.max(0, dayIndex(reservation.out) - dayIndex(reservation.in));
   const action = reservation.clientAction;
   const review = reviews.find((item) => item.reservationId === reservation.id);
@@ -53,7 +56,7 @@ function ClientStayCard({ reservation, listing, fmtDate, dayIndex, go, openListi
   tomorrow.setHours(0, 0, 0, 0);
   tomorrow.setDate(tomorrow.getDate() + 1);
   const guideAvailable = reservation.status === 'confirmed'
-    && reservation.out >= new Date().toISOString().slice(0, 10)
+    && reservation.out >= todayISO()
     && checkInDate <= tomorrow;
   const statusLabel = {
     pending: 'Pending confirmation',
@@ -94,10 +97,15 @@ function ClientStayCard({ reservation, listing, fmtDate, dayIndex, go, openListi
       </div>
       <div className="client-stay-meta">
         <span className="client-stay-meta-item"><small>Reservation</small><b className="mono">{reservation.id}</b></span>
-        <span className="client-stay-meta-item"><small>Payment</small><b>${reservation.paid.toLocaleString()} · {reservation.paidStatus}</b></span>
+        <span className="client-stay-meta-item"><small>Payment</small><b>{formatMoney(reservation.paid, reservationCurrency(reservation, listing))} · {reservation.paidStatus}</b></span>
         {reservation.status === 'confirmed' && reservation.dateReserved && <span className="client-stay-meta-item"><small>Digital door code</small><b className="mono">{(2000 + parseInt(reservation.id.slice(-2), 10)).toString().slice(0, 4)}</b></span>}
       </div>
       {reservation.status === 'confirmed' && reservation.dateReserved && <p className="client-stay-note">Confirmed by your agent.</p>}
+      {listing && ['pending', 'confirmed'].includes(reservation.status) && isUpcoming && (
+        <p className="client-stay-note cancellation-note">
+          {describeCancellation(cancellationInfo(listing.cancellationPolicy, reservation.in, { bookedAt: reservation.bookedAt }), fmtDate)} · {policyFor(listing).label} policy
+        </p>
+      )}
       {reservation.request && reservation.request !== '—' && <p className="client-stay-note">{reservation.request}</p>}
       {reservation.status === 'confirmed' && isUpcoming && (
         <details className="guest-guide">
@@ -140,12 +148,13 @@ function ClientStayCard({ reservation, listing, fmtDate, dayIndex, go, openListi
           {requestType && <form className="stay-change-form" onSubmit={submitRequest}>
             {requestType === 'date-change' ? <>
               <label htmlFor={`new-check-in-${reservation.id}`}>New check-in</label>
-              <input id={`new-check-in-${reservation.id}`} name="new-check-in" type="date" min={new Date().toISOString().slice(0, 10)} defaultValue={reservation.in} required />
+              <input id={`new-check-in-${reservation.id}`} name="new-check-in" type="date" min={todayISO()} defaultValue={reservation.in} required />
               <label htmlFor={`new-check-out-${reservation.id}`}>New check-out</label>
-              <input id={`new-check-out-${reservation.id}`} name="new-check-out" type="date" min={new Date().toISOString().slice(0, 10)} defaultValue={reservation.out} required />
+              <input id={`new-check-out-${reservation.id}`} name="new-check-out" type="date" min={todayISO()} defaultValue={reservation.out} required />
               <button className="btn btn-primary" type="submit">Send date change request</button>
             </> : <>
               <p>Ask your agent to cancel this stay? The booking remains active until the request is reviewed.</p>
+              {listing && <p className="readonly-note cancellation-note">{describeCancellation(cancellationInfo(listing.cancellationPolicy, reservation.in, { bookedAt: reservation.bookedAt }), fmtDate)} · {policyFor(listing).label} policy.</p>}
               <button className="btn btn-primary" type="submit">Send cancellation request</button>
             </>}
             <button className="btn btn-ghost" type="button" onClick={() => setRequestType('')}>Keep current dates</button>
@@ -189,7 +198,7 @@ export function ClientBookingView({ context }) {
   const stays = RESERVATIONS
     .filter((reservation) => reservation.guest === currentGuestClient)
     .sort((first, second) => first.in.localeCompare(second.in));
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayISO();
   const upcomingStays = stays.filter((reservation) => reservation.out >= today);
   const pastStays = stays.filter((reservation) => reservation.out < today);
   const pendingRequests = stays.filter((reservation) => reservation.status === 'pending').length;
@@ -431,11 +440,11 @@ export function ClientMessagesView({ context }) {
 
 export function ClientExploreView({ context }) {
   const {
-    listings, reservations = [], openListing, toggleBookmark, isBookmarked, startBookingRequest,
+    listings, reservations = [], openListing, toggleBookmark, isBookmarked, startBookingRequest, partnerListings = [],
   } = context;
   return (
     <ListingCatalogue
-      listings={listings}
+      listings={[...listings, ...partnerListings]}
       reservations={reservations}
       onOpenListing={openListing}
       onBookmark={toggleBookmark}
@@ -472,11 +481,11 @@ export function ClientSavedView({ context }) {
         <div className="card saved-listing-dates" aria-label="Check saved listing availability">
           <label>
             <span className="readonly-note">Check-in</span>
-            <input aria-label="Saved listing check-in" type="date" min={new Date().toISOString().slice(0, 10)} value={checkIn} onChange={(event) => setCheckIn(event.target.value)} />
+            <input aria-label="Saved listing check-in" type="date" min={todayISO()} value={checkIn} onChange={(event) => setCheckIn(event.target.value)} />
           </label>
           <label>
             <span className="readonly-note">Check-out</span>
-            <input aria-label="Saved listing check-out" type="date" min={checkIn || new Date().toISOString().slice(0, 10)} value={checkOut} onChange={(event) => setCheckOut(event.target.value)} />
+            <input aria-label="Saved listing check-out" type="date" min={checkIn || todayISO()} value={checkOut} onChange={(event) => setCheckOut(event.target.value)} />
           </label>
           {(checkIn || checkOut) && (
             <button type="button" className="btn btn-ghost" onClick={() => { setCheckIn(''); setCheckOut(''); }}>Clear dates</button>
@@ -506,7 +515,7 @@ export function ClientSavedView({ context }) {
                   <>
                     <button className="chip-link" type="button" onClick={() => openListing(listing.id)} style={{ fontWeight: 600, fontSize: 15 }}>{listing.name}</button>
                     <div className="listing-meta">{listing.type || 'Property'} · {listing.location || listing.area || listing.city || 'Location not listed'}</div>
-                    <div className="price-tag"><strong>${listing.rate}</strong> / night</div>
+                    <div className="price-tag"><strong>{formatRate(listing)}</strong> / night</div>
                     {validDateRange
                       ? <div className={`pill ${isUnavailable ? 'pill-warning' : 'pill-confirmed'}`}>{isUnavailable ? 'Unavailable for selected dates' : 'Available for selected dates'}</div>
                       : <div className="readonly-note">Choose dates to check availability.</div>}

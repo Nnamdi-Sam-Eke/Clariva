@@ -17,6 +17,7 @@ import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { httpsCallable } from 'firebase/functions';
 import { auth, db, functions, storage } from './firebase';
 import { COLLECTIONS } from './collections';
+import { shareFor, startPolling, watchMany } from './watchHelpers';
 
 // ——— Users / profiles ———
 export async function getUserProfile(uid) {
@@ -30,12 +31,46 @@ export function watchUserProfile(uid, onChange, onError) {
   }, onError);
 }
 
+/**
+ * Copies the part of an account other people may see (never the email) to publicProfiles, which is what agents and
+ * owners search and what conversations look people up in. Safe to call again: it only restates the account.
+ */
+export async function syncPublicProfile(uid) {
+  const snapshot = await getDoc(doc(db, COLLECTIONS.users, uid));
+  if (!snapshot.exists()) return;
+  const account = snapshot.data();
+  const profileIdFor = {
+    owner: account.ownerProfileId,
+    agent: account.agentProfileId,
+    subagent: account.agentProfileId,
+    field: account.fieldProfileId,
+    client: account.guestProfileId,
+  };
+  if (!profileIdFor[account.role] && !['owner', 'agent', 'subagent', 'field', 'client'].includes(account.role)) return;
+  const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
+  await setDoc(doc(db, COLLECTIONS.publicProfiles, uid), {
+    role: account.role,
+    profileId: profileIdFor[account.role] || uid,
+    name: text(account.name, 120) || 'Unnamed',
+    location: text(account.location, 120),
+    bio: text(account.bio, 1000),
+    photoURL: text(account.photoURL, 600),
+    updatedAt: serverTimestamp(),
+  });
+}
+
 export async function upsertUserProfile(uid, data) {
   await setDoc(
     doc(db, COLLECTIONS.users, uid),
     { ...data, updatedAt: serverTimestamp() },
     { merge: true },
   );
+  // Keep what others see in step. A failure here must not undo the account change.
+  try {
+    await syncPublicProfile(uid);
+  } catch (error) {
+    console.error('The public profile could not be updated', error);
+  }
 }
 
 export async function saveGuestBookmarks(uid, listingIds) {
@@ -74,28 +109,15 @@ export async function findUserByProfileId(role, profileId) {
     throw new Error('Only client and agent profiles can participate in conversations.');
   }
   const isAgent = role === 'agent' || role === 'subagent';
-  const profileField = isAgent ? 'agentProfileId' : 'guestProfileId';
-  const q = query(
-    collection(db, COLLECTIONS.users),
-    where(profileField, '==', profileId),
-  );
-  const snap = await getDocs(q);
-  const match = snap.docs.find((userDoc) => {
-    const data = userDoc.data();
-    return isAgent
-      ? data.role === 'agent' || data.role === 'subagent'
-      : data.role === 'client';
-  });
+  const roleMatches = (data) => (isAgent ? data.role === 'agent' || data.role === 'subagent' : data.role === 'client');
+  // Looked up in publicProfiles (name, place, role, ids), which anyone signed in may read; accounts hold emails and may not be.
+  const snap = await getDocs(query(collection(db, COLLECTIONS.publicProfiles), where('profileId', '==', profileId)));
+  const match = snap.docs.find((entry) => roleMatches(entry.data()));
   if (match) return { uid: match.id, ...match.data() };
 
-  const accountSnapshot = await getDoc(doc(db, COLLECTIONS.users, profileId));
-  if (!accountSnapshot.exists()) return null;
-  const account = accountSnapshot.data();
-  const roleMatches = isAgent
-    ? account.role === 'agent' || account.role === 'subagent'
-    : account.role === 'client';
-  return roleMatches && (account[profileField] || accountSnapshot.id) === profileId
-    ? { uid: accountSnapshot.id, ...account }
+  const direct = await getDoc(doc(db, COLLECTIONS.publicProfiles, profileId));
+  return direct.exists() && roleMatches(direct.data()) && direct.data().profileId === profileId
+    ? { uid: direct.id, ...direct.data() }
     : null;
 }
 
@@ -109,11 +131,6 @@ export async function fetchListingsForAgent(agentId) {
 export async function fetchListingsForOwner(ownerId) {
   const q = query(collection(db, COLLECTIONS.listings), where('ownerId', '==', ownerId));
   const snap = await getDocs(q);
-  return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-}
-
-export async function fetchAllListings() {
-  const snap = await getDocs(collection(db, COLLECTIONS.listings));
   return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
 }
 
@@ -134,22 +151,27 @@ export async function deleteListing(listingId) {
   await deleteDoc(doc(db, COLLECTIONS.listings, listingId));
 }
 
-export function watchWorkspaceListings({ role, profileId, onChange, onError }) {
-  let listingsQuery;
-  if (role === 'owner') {
-    listingsQuery = query(collection(db, COLLECTIONS.listings), where('ownerId', '==', profileId));
-  } else if (role === 'client') {
-    listingsQuery = query(collection(db, COLLECTIONS.listings), where('published', '==', true));
-  } else {
-    listingsQuery = collection(db, COLLECTIONS.listings);
-  }
+// Field workers may not query listings or stays: the server gives them their teams' homes and the stays there.
+const fieldWorkspace = shareFor(async () => (await httpsCallable(functions, 'getFieldWorkspace')()).data || { listings: [], reservations: [] });
 
-  return onSnapshot(listingsQuery, (snapshot) => {
-    onChange(snapshot.docs.map((listingDoc) => ({
-      id: listingDoc.id,
-      ...listingDoc.data(),
-    })));
-  }, onError);
+export function watchWorkspaceListings({ role, profileId, onChange, onError }) {
+  if (role === 'field') {
+    return startPolling(fieldWorkspace, (workspace) => onChange((workspace.listings || []).map((listing) => ({ ...listing }))), onError);
+  }
+  const listings = collection(db, COLLECTIONS.listings);
+  let queries;
+  if (role === 'owner') {
+    queries = [query(listings, where('ownerId', '==', profileId))];
+  } else if (role === 'client') {
+    queries = [query(listings, where('published', '==', true))];
+  } else {
+    // An agent: the properties they manage, and the published ones open to partner agents.
+    queries = [
+      query(listings, where('agentId', '==', profileId)),
+      query(listings, where('partnerOpen', '==', true), where('published', '==', true)),
+    ];
+  }
+  return watchMany(queries, { subscribe: onSnapshot, map: (entry) => ({ id: entry.id, ...entry.data }) }, onChange, onError);
 }
 
 function taskFromSnapshot(snapshot) {
@@ -174,20 +196,6 @@ export function watchOwnerTasks({ role, uid, profileId, onChange, onError }) {
   return onSnapshot(taskQuery, (snapshot) => {
     onChange(snapshot.docs.map(taskFromSnapshot));
   }, onError);
-}
-
-export async function listFieldAccounts() {
-  const accountsQuery = query(collection(db, COLLECTIONS.users), where('role', '==', 'field'));
-  const snapshot = await getDocs(accountsQuery);
-  return snapshot.docs.map((userDoc) => {
-    const data = userDoc.data();
-    return {
-      id: data.fieldProfileId || userDoc.id,
-      uid: userDoc.id,
-      name: data.name || data.email || 'Field staff',
-      role: data.title || data.fieldRole || 'On-site staff',
-    };
-  });
 }
 
 export async function saveOwnerTask(task) {
@@ -374,21 +382,20 @@ function reservationFromData(id, data) {
 }
 
 export function watchWorkspaceReservations({ role, profileId, onChange, onError }) {
-  let reservationsQuery;
-  if (role === 'owner') {
-    reservationsQuery = query(collection(db, COLLECTIONS.reservations), where('ownerId', '==', profileId));
-  } else if (role === 'client') {
-    reservationsQuery = query(collection(db, COLLECTIONS.reservations), where('guestId', '==', profileId));
-  } else {
-    reservationsQuery = collection(db, COLLECTIONS.reservations);
+  if (role === 'field') {
+    return startPolling(fieldWorkspace, (workspace) => onChange((workspace.reservations || []).map((stay) => reservationFromData(stay.id, stay))), onError);
   }
-
-  return onSnapshot(reservationsQuery, (snapshot) => {
-    onChange(snapshot.docs.map((reservationDoc) => reservationFromData(
-      reservationDoc.id,
-      reservationDoc.data(),
-    )));
-  }, onError);
+  const stays = collection(db, COLLECTIONS.reservations);
+  let queries;
+  if (role === 'owner') {
+    queries = [query(stays, where('ownerId', '==', profileId))];
+  } else if (role === 'client') {
+    queries = [query(stays, where('guestId', '==', profileId))];
+  } else {
+    // An agent: stays on properties they manage, and stays that came through their partner offers.
+    queries = [query(stays, where('agentId', '==', profileId)), query(stays, where('partnerAgentId', '==', profileId))];
+  }
+  return watchMany(queries, { subscribe: onSnapshot, map: (entry) => reservationFromData(entry.id, entry.data) }, onChange, onError);
 }
 
 export async function createCloudReservation(reservation) {
@@ -404,6 +411,8 @@ export async function createCloudReservation(reservation) {
     offlineBooking: Boolean(reservation.offlineBooking),
     request: reservation.request || '',
     guestCount: reservation.guestCount || 1,
+    // A booking made through a partner agent names the offer; the server prices it, never trusting a markup from here.
+    partnerOfferId: reservation.partnerOfferId || undefined,
   });
   return reservationFromData(response.data.id, response.data.reservation);
 }
@@ -662,3 +671,52 @@ export async function firestorePing() {
   const snap = await getDoc(ref);
   return snap.exists();
 }
+
+// ——— Owner <-> agent management links (changed only by Cloud Functions) ———
+async function callLinkFunction(name, payload) {
+  const response = await httpsCallable(functions, name)(payload);
+  return response.data || {};
+}
+
+export const requestAgentManagementCloud = ({ agentId, listingIds, message }) => callLinkFunction('requestAgentManagement', { agentId, listingIds, message });
+export const cancelAgentLinkCloud = (linkId) => callLinkFunction('cancelAgentLink', { linkId });
+export const respondToAgentLinkCloud = (linkId, accept) => callLinkFunction('respondToAgentLink', { linkId, accept });
+
+/**
+ * Other people's profiles for the directories owners and agents browse, from publicProfiles (name, place, photo; never
+ * an email), which any signed-in person may read.
+ */
+export async function listAccountsByRole(role) {
+  if (!['agent', 'owner'].includes(role)) throw new Error('Only agent and owner directories are available.');
+  const snapshot = await getDocs(query(collection(db, COLLECTIONS.publicProfiles), where('role', '==', role)));
+  return snapshot.docs.map((userDoc) => {
+    const data = userDoc.data();
+    return {
+      id: data.profileId || userDoc.id,
+      uid: userDoc.id,
+      name: data.name || 'Unnamed',
+      role: role === 'agent' ? 'Agent' : 'Owner',
+      location: data.location || '',
+      bio: data.bio || '',
+      photoURL: data.photoURL || '',
+    };
+  });
+}
+
+// ——— Field-worker invites and team links (changed only by Cloud Functions) ———
+export const createFieldInviteCloud = ({ label, roleTitle }) => callLinkFunction('createFieldInvite', { label, roleTitle });
+export const revokeFieldInviteCloud = (inviteId) => callLinkFunction('revokeFieldInvite', { inviteId });
+export const getFieldInviteCloud = (token) => callLinkFunction('getFieldInvite', { token });
+export const acceptFieldInviteCloud = (token) => callLinkFunction('acceptFieldInvite', { token });
+export const removeFieldLinkCloud = (linkId) => callLinkFunction('removeFieldLink', { linkId });
+
+// ——— Day rules, maintenance blocks and the calendar guests see (read and written only by Cloud Functions) ———
+export const getListingCalendarsCloud = async (listingIds) => (await callLinkFunction('getListingCalendars', { listingIds })).calendars || {};
+export const saveDayRulesCloud = ({ listingId, set, remove }) => callLinkFunction('saveDayRules', { listingId, set, remove });
+export const saveMaintenanceBlocksCloud = ({ listingId, set, remove }) => callLinkFunction('saveMaintenanceBlocks', { listingId, set, remove });
+
+// ——— Partner agents (offers are changed only by Cloud Functions) ———
+export const requestPartnershipCloud = (listingId) => callLinkFunction('requestPartnership', { listingId });
+export const answerPartnershipCloud = ({ offerId, approve, maxMarkup }) => callLinkFunction('answerPartnership', { offerId, approve, maxMarkup });
+export const setPartnerMarkupCloud = ({ offerId, percent }) => callLinkFunction('setPartnerMarkup', { offerId, percent });
+export const changePartnershipCloud = ({ offerId, action }) => callLinkFunction('changePartnership', { offerId, action });

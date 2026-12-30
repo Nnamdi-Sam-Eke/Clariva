@@ -12,7 +12,7 @@ export const NOTICE_TYPES = {
 const TYPE_HINTS = {
   general: 'Write your note…',
   maintenance: 'What needs fixing? (e.g. AC not cooling in the master bedroom)',
-  pricing: 'What should change? (e.g. raise weekend rate to $250)',
+  pricing: 'What should change? (e.g. raise the weekend rate)',
   block_dates: 'Which dates, and why? (e.g. Dec 20–27, family visit)',
   guest_issue: 'What happened, and what do you need the agent to do?',
 };

@@ -4,6 +4,8 @@
  * public details (never access codes, wifi passwords or guest instructions).
  */
 
+import { listingCurrency } from './money';
+
 import { newToken } from './invites';
 
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{10,128}$/;
@@ -25,6 +27,7 @@ export function publicListing(listing) {
     name: typeof listing.name === 'string' ? listing.name : 'Stay',
     type: typeof listing.type === 'string' ? listing.type : 'Property',
     rate: Number(listing.rate) || 0,
+    currency: listingCurrency(listing),
     location: typeof listing.location === 'string' ? listing.location : (typeof listing.area === 'string' ? listing.area : ''),
     ...(typeof listing.occ === 'string' ? { occ: listing.occ } : {}),
     amenities: Array.isArray(listing.amenities) ? listing.amenities.filter((a) => typeof a === 'string').slice(0, 20) : [],

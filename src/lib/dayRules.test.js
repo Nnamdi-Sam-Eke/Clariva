@@ -84,4 +84,14 @@ describe('day rules', () => {
     expect(ranges.map((r) => r.in)).toEqual(['2026-12-24', '2027-12-24', '2028-12-24']);
     expect(nightsBetween('2026-12-24', '2026-12-27')).toBe(3);
   });
+
+  it('prices a stay in the listing’s currency and accepts naira rates above 100,000', () => {
+    const naira = { id: 'N1', rate: 250000, cleaningFee: 15000, currency: 'NGN' };
+    const quote = priceStay(naira, '2030-01-01', '2030-01-04', []);
+    expect(quote).toMatchObject({ currency: 'NGN', subtotal: 750000, cleaningFee: 15000, total: 765000 });
+    expect(priceStay({ id: 'U1', rate: 100 }, '2030-01-01', '2030-01-02', []).currency).toBe('USD');
+    expect(validateRuleInput({ kind: 'rate', in: '2030-01-01', out: '2030-01-05', rate: 250000, currency: 'NGN' })).toBe('');
+    expect(validateRuleInput({ kind: 'rate', in: '2030-01-01', out: '2030-01-05', rate: 250000, currency: 'USD' })).toMatch(/\$1 and \$100,000/);
+    expect(validateRuleInput({ kind: 'rate', in: '2030-01-01', out: '2030-01-05', rate: 99999999, currency: 'NGN' })).toMatch(/₦1 and ₦50,000,000/);
+  });
 });

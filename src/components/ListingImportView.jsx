@@ -1,4 +1,7 @@
 import { useState } from 'react';
+import {
+  CURRENCIES, CURRENCY_CODES, NEW_LISTING_CURRENCY, checkAmount, formatMoney, isCurrency, readCurrency,
+} from '../lib/money';
 
 function parseCsvRows(content) {
   const rows = [];
@@ -68,7 +71,7 @@ export function parseListingImport(content) {
   return parseCsvRows(trimmed);
 }
 
-export function previewListingImport(rows, existingListings = []) {
+export function previewListingImport(rows, existingListings = [], { defaultCurrency = NEW_LISTING_CURRENCY } = {}) {
   const knownNames = new Set(
     existingListings.map((listing) => String(listing.name || '').trim().toLowerCase()).filter(Boolean),
   );
@@ -77,10 +80,14 @@ export function previewListingImport(rows, existingListings = []) {
     const name = String(row?.name || '').trim();
     const rate = Number(row?.rate);
     const normalizedName = name.toLowerCase();
+    const readCode = readCurrency(row?.currency);
+    const currency = readCode || defaultCurrency;
     let issue = '';
 
     if (!name) issue = 'Listing name is required.';
+    else if (readCode === null) issue = 'Currency must be NGN (naira) or USD (dollars).';
     else if (!Number.isFinite(rate) || rate <= 0) issue = 'Enter a nightly rate greater than 0.';
+    else if (checkAmount(rate, currency)) issue = checkAmount(rate, currency);
     else if (knownNames.has(normalizedName)) issue = 'Duplicate name; this listing will be skipped.';
 
     if (name && !issue) knownNames.add(normalizedName);
@@ -89,6 +96,7 @@ export function previewListingImport(rows, existingListings = []) {
       name,
       type: String(row?.type || 'Apartment').trim() || 'Apartment',
       rate,
+      currency,
       location: String(row?.location || row?.area || '').trim(),
       status: issue ? (issue.startsWith('Duplicate') ? 'duplicate' : 'error') : 'ready',
       issue,
@@ -98,10 +106,14 @@ export function previewListingImport(rows, existingListings = []) {
 }
 
 export default function ListingImportView({ context }) {
-  const { importListings, currentRole, currentOwner, currentAgent, listings = [], setStatusMessage } = context;
+  const {
+    importListings, currentRole, currentOwner, currentAgent, listings = [], setStatusMessage, agentSettings = {},
+  } = context;
+  const savedCurrency = agentSettings[currentRole === 'owner' ? currentOwner : currentAgent]?.listingDefaults?.currency;
+  const [defaultCurrency, setDefaultCurrency] = useState(isCurrency(savedCurrency) ? savedCurrency : NEW_LISTING_CURRENCY);
   const [raw, setRaw] = useState(`[
-  { "name": "Palm Court Studio", "type": "Studio", "rate": 95, "location": "Lekki" },
-  { "name": "Harbour Loft", "type": "Loft · 2bd", "rate": 180, "location": "Victoria Island" }
+  { "name": "Palm Court Studio", "type": "Studio", "rate": 45000, "location": "Lekki" },
+  { "name": "Harbour Loft", "type": "Loft · 2bd", "rate": 90000, "location": "Victoria Island" }
 ]`);
   const [preview, setPreview] = useState(null);
   const [error, setError] = useState('');
@@ -118,7 +130,7 @@ export default function ListingImportView({ context }) {
     setError('');
     setResult(null);
     try {
-      setPreview(previewListingImport(parseListingImport(raw), listings));
+      setPreview(previewListingImport(parseListingImport(raw), listings, { defaultCurrency }));
     } catch (parseError) {
       setPreview(null);
       setError(parseError instanceof Error ? parseError.message : 'Could not read listing data.');
@@ -203,8 +215,14 @@ export default function ListingImportView({ context }) {
           </label>
         </div>
         <div className="readonly-note" style={{ marginTop: 12 }}>
-          CSV headers: <code>name,type,rate,location</code>. JSON fields: <code>name</code>, <code>type</code>, <code>rate</code>, <code>location</code>.
+          CSV headers: <code>name,type,rate,location</code>, plus an optional <code>currency</code> (NGN or USD). JSON fields: <code>name</code>, <code>type</code>, <code>rate</code>, <code>location</code>, <code>currency</code>. Rows without a currency use the default below.
         </div>
+        <label style={{ display: 'block', marginTop: 8 }}>
+          <span className="readonly-note">Default currency</span>
+          <select className="role-select" style={{ display: 'block', marginTop: 4 }} value={defaultCurrency} onChange={(event) => { setDefaultCurrency(event.target.value); setPreview(null); setResult(null); }}>
+            {CURRENCY_CODES.map((code) => <option key={code} value={code}>{CURRENCIES[code].label}</option>)}
+          </select>
+        </label>
         <label style={{ display: 'block', marginTop: 8 }}>
           <span className="readonly-note">Listing data</span>
           <textarea
@@ -234,7 +252,7 @@ export default function ListingImportView({ context }) {
                     <tr key={listing.rowNumber}>
                       <td>{listing.name || `Row ${listing.rowNumber}`}</td>
                       <td>{listing.type}</td>
-                      <td>{Number.isFinite(listing.rate) ? listing.rate : '—'}</td>
+                      <td>{Number.isFinite(listing.rate) ? formatMoney(listing.rate, listing.currency) : '—'}</td>
                       <td>{listing.location || '—'}</td>
                       <td>{listing.status === 'ready' ? 'Ready to add' : listing.issue}</td>
                     </tr>

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { formatMoney, formatRate, reservationCurrency } from '../lib/money';
 import Icon from '../components/Icon';
 import PropertyPhoto from '../components/PropertyPhoto';
 import { AgentNoticesView } from './NoticeViews';
@@ -73,7 +74,7 @@ export function ReservationsView({ context, canDecide = true }) {
                     <td>{fmtDate(r.in)} → {fmtDate(r.out)}</td>
                     <td>{r.channel}</td>
                     <td><span className={`pill pill-${r.status}`}>{r.status === 'confirmed' ? '✓ Confirmed' : r.status === 'pending' ? 'Pending' : r.status === 'rejected' ? 'Rejected' : 'Cancelled'}</span></td>
-                    <td><button className="chip-link" type="button" onClick={() => openReservation(r.id)}>$ {r.paid.toLocaleString()}</button></td>
+                    <td><button className="chip-link" type="button" onClick={() => openReservation(r.id)}>{formatMoney(r.paid, reservationCurrency(r, l))}</button></td>
                     {canDecide && <td>
                       {isBookingRequest
                         ? <div className="reservation-actions">
@@ -84,7 +85,10 @@ export function ReservationsView({ context, canDecide = true }) {
                           ? <div className="reservation-action-review">
                             <span>{r.clientAction.type === 'cancellation'
                               ? 'Cancellation requested'
-                              : `Change to ${fmtDate(r.clientAction.in)} → ${fmtDate(r.clientAction.out)}`}</span>
+                              : `Change to ${fmtDate(r.clientAction.in)} → ${fmtDate(r.clientAction.out)}`}
+                              {r.clientAction.type === 'cancellation' && r.clientAction.policy && (
+                                <small className="readonly-note"> · {describeCancellation(r.clientAction.policy, fmtDate)} ({policyFor({ cancellationPolicy: r.clientAction.policy.policy }).label} policy)</small>
+                              )}</span>
                             <div className="reservation-actions">
                               <button className="btn btn-primary" type="button" disabled={busyId === r.id} onClick={() => reviewClientAction(r.id, 'approved')}>
                                 {busyId === r.id ? 'Saving…' : r.clientAction.type === 'cancellation' ? 'Approve cancellation' : 'Approve date change'}
@@ -124,7 +128,7 @@ export function ListingsView({ context }) {
                 <button className="listing-photo photo-card" type="button" aria-label={`View listing ${l.name}`} onClick={() => openListing(l.id)} style={{ cursor: 'pointer' }}><PropertyPhoto listing={l} /></button>
                 <div className="listing-body">
                   <button className="chip-link" type="button" onClick={() => openListing(l.id)} style={{ fontSize: '14.5px', fontWeight: 600, marginBottom: '2px' }}>{l.name}</button>
-                  <div className="listing-meta">{l.type} · posted by {ownerLabel(l)} · ${l.rate}/night{l.agentId !== currentAgent ? <> · <span className="needs-agent-tag" style={{ background: 'var(--paper)', color: 'var(--ink-faint)' }}>{l.agentId ? `Managed by ${agentById(l.agentId)?.name || 'another agent'}` : 'No agent yet'} · view only</span></> : null}</div>
+                  <div className="listing-meta">{l.type} · posted by {ownerLabel(l)} · {formatRate(l)}/night{l.agentId !== currentAgent ? <> · <span className="needs-agent-tag" style={{ background: 'var(--paper)', color: 'var(--ink-faint)' }}>{l.agentId ? `Managed by ${agentById(l.agentId)?.name || 'another agent'}` : 'No agent yet'} · view only</span></> : null}</div>
                   <div className="listing-stats">
                     <span>Occupancy <b>{l.occ}</b></span>
                     {(!l.ownerId && l.agentId === currentAgent) ? (
@@ -271,6 +275,7 @@ export function TasksView({ context }) {
                   <select
                     className="role-select"
                     value={t.assignee || ''}
+                    aria-label={`Assign "${t.t}" to on-site staff`}
                     onChange={(e) => assignTask?.(t.resId, t.taskIndex, e.target.value)}
                     style={{ minWidth: 160, fontSize: 12, padding: '4px 8px' }}
                   >
@@ -536,6 +541,8 @@ export function AgentFieldRepliesView({ context }) {
 }
 
 import FieldTeamView from './FieldTeamView';
+import { describeCancellation, policyFor } from '../lib/policies';
+import { PartnerListingsView } from './PartnerViews';
 import AgentSettingsView from './AgentSettingsView';
 
 export default function AgentViews({ view, context }) {
@@ -546,6 +553,7 @@ export default function AgentViews({ view, context }) {
     case 'tasks': return <TasksView context={context} />;
     case 'agent-notices': return <AgentNoticesView context={context} />;
     case 'agent-field-replies': return <AgentFieldRepliesView context={context} />;
+    case 'partner-listings': return <PartnerListingsView context={context} />;
     case 'agent-settings': return <AgentSettingsView context={context} />;
     case 'agent-field-team': return <FieldTeamView context={context} />;
     case 'agent-owner-hub': return <AgentOwnerHubView context={context} />;

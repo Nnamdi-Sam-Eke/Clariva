@@ -57,7 +57,7 @@ describe('Day-level calendar controls', () => {
     setRange(start, plus(start, 6));
     expect(within(panel).getByText('7 nights selected')).toBeTruthy();
     await user.click(within(panel).getByRole('radio', { name: 'Set a nightly price' }));
-    await user.type(within(panel).getByLabelText('Nightly price ($)'), '300');
+    await user.type(within(panel).getByLabelText('Nightly price'), '300');
     await user.click(within(panel).getByRole('checkbox', { name: 'Save as a named season' }));
     await user.click(within(panel).getByRole('button', { name: 'Apply price' }));
     expect(await within(panel).findByRole('alert')).toHaveProperty('textContent', 'Give the season a name, or untick “Save as a named season”.');

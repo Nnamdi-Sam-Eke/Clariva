@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { addDays, describeRule, nightsBetween } from '../lib/dayRules';
+import { MAX_AMOUNT, formatMoney, listingCurrency } from '../lib/money';
 
 const ACTIONS = [
   { value: 'block', label: 'Block these dates' },
@@ -15,6 +16,7 @@ const ACTIONS = [
 export default function DayControls({
   listing, rules, range, onRangeChange, onApply, onRemoveRule, today,
 }) {
+  const currency = listingCurrency(listing);
   const [action, setAction] = useState('block');
   const [rate, setRate] = useState('');
   const [minNights, setMinNights] = useState('2');
@@ -95,8 +97,8 @@ export default function DayControls({
       </fieldset>
 
       {action === 'price' && (
-        <label className="day-controls-field">Nightly price ($)
-          <input type="number" className="drawer-input" min="1" max="100000" inputMode="numeric" value={rate} onChange={(event) => setRate(event.target.value)} placeholder={`Usually $${listing.rate}`} />
+        <label className="day-controls-field">Nightly price
+          <input type="number" className="drawer-input" min="1" max={MAX_AMOUNT[currency]} inputMode="numeric" value={rate} onChange={(event) => setRate(event.target.value)} placeholder={`Usually ${formatMoney(listing.rate, currency)}`} />
         </label>
       )}
       {action === 'minstay' && (
@@ -132,12 +134,12 @@ export default function DayControls({
 
       <div className="day-controls-list">
         <h4>Active rules</h4>
-        {listingRules.length === 0 ? <p className="readonly-note">No custom rules. Every night uses the standard ${listing.rate} rate with no minimum stay.</p> : (
+        {listingRules.length === 0 ? <p className="readonly-note">No custom rules. Every night uses the standard {formatMoney(listing.rate, currency)} rate with no minimum stay.</p> : (
           <ul>
             {listingRules.map((rule) => (
               <li key={rule.id}>
-                <span>{describeRule(rule)}</span>
-                <button type="button" className="chip-link" aria-label={`Remove rule: ${describeRule(rule)}`} onClick={() => onRemoveRule(rule.id)}>Remove</button>
+                <span>{describeRule(rule, currency)}</span>
+                <button type="button" className="chip-link" aria-label={`Remove rule: ${describeRule(rule, currency)}`} onClick={() => onRemoveRule(rule.id)}>Remove</button>
               </li>
             ))}
           </ul>

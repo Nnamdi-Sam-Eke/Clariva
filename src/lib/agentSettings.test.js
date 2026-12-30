@@ -5,11 +5,17 @@ import {
 
 describe('agent settings', () => {
   it('validates listing defaults', () => {
-    expect(readListingDefaults({ rate: '150', cleaningFee: '25', minNights: '2', cancellationPolicy: 'strict', instantBook: true }).value)
-      .toEqual({ rate: 150, cleaningFee: 25, minNights: 2, cancellationPolicy: 'strict', instantBook: true });
+    expect(readListingDefaults({
+      rate: '150', cleaningFee: '25', minNights: '2', cancellationPolicy: 'strict', instantBook: true, currency: 'USD',
+    }).value).toEqual({
+      rate: 150, currency: 'USD', cleaningFee: 25, minNights: 2, cancellationPolicy: 'strict', instantBook: true,
+    });
     expect(readListingDefaults({ rate: '', cleaningFee: '', minNights: '', cancellationPolicy: 'nope', instantBook: false }).value)
-      .toEqual({ rate: 100, cleaningFee: 0, minNights: 1, cancellationPolicy: 'flexible', instantBook: false });
-    expect(readListingDefaults({ rate: '0' }).error).toMatch(/between 1 and 100,000/);
+      .toEqual({ rate: 50000, currency: 'NGN', cleaningFee: 0, minNights: 1, cancellationPolicy: 'flexible', instantBook: false });
+    expect(readListingDefaults({ rate: '0' }).error).toMatch(/between ₦1 and ₦50,000,000/);
+    expect(readListingDefaults({ rate: '150000', currency: 'USD' }).error).toMatch(/between \$1 and \$100,000/);
+    expect(readListingDefaults({ rate: '150000', currency: 'NGN' }).error).toBe(undefined);
+    expect(readListingDefaults({ rate: '100', currency: 'EUR' }).error).toMatch(/naira or US dollars/);
     expect(readListingDefaults({ rate: '100', minNights: '0' }).error).toMatch(/Minimum stay/);
     expect(readListingDefaults({ rate: '100', cleaningFee: '-5' }).error).toMatch(/Cleaning fee/);
   });
@@ -18,7 +24,9 @@ describe('agent settings', () => {
     expect(isSettingsMap({ A1: { listingDefaults: { rate: 90 } } })).toBe(true);
     expect(isSettingsMap([])).toBe(false);
     expect(isSettingsMap({ A1: 3 })).toBe(false);
-    expect(newListingDefaults({ A1: { listingDefaults: { rate: 90 } } }, 'A1')).toEqual({ rate: 90 });
+    // Defaults saved before currencies existed were dollar prices.
+    expect(newListingDefaults({ A1: { listingDefaults: { rate: 90 } } }, 'A1')).toEqual({ rate: 90, currency: 'USD' });
+    expect(newListingDefaults({ A1: { listingDefaults: { rate: 90000, currency: 'NGN' } } }, 'A1')).toEqual({ rate: 90000, currency: 'NGN' });
     expect(newListingDefaults({}, 'A1')).toEqual({});
   });
 

@@ -45,7 +45,7 @@ export function shiftSeedDate(value, days = SEED_SHIFT_DAYS) {
 }
 export const CAL_DAYS = 28;
 export const PHOTO_TINTS = ['var(--teal-soft)', 'var(--clay-soft)', 'var(--blue-soft)', 'var(--success-soft)', 'var(--warning-soft)'];
-export const CHANNEL_COLOR = { 'Booking.com': '#2C5F58', Airbnb: '#B9793F', Direct: '#3D6EA6' };
+export const CHANNEL_COLOR = { 'Booking.com': '#2C5F58', Airbnb: '#9A6A30', Direct: '#3D6EA6' };
 
 export const LISTINGS = [
   { id: 'L1', name: 'Villa Lagos', type: 'Villa · 4bd', occ: '81%', ownerId: 'O1', agentId: 'A1', rate: 220, photos: [{ type: 'placeholder', label: 'Exterior' }, { type: 'placeholder', label: 'Living room' }, { type: 'placeholder', label: 'Master bedroom' }] },
@@ -140,6 +140,7 @@ export const NAV_CONFIG = {
       { view: 'agent-field-replies', icon: 'msg', text: 'On-site replies' },
       { view: 'agent-owner-hub', icon: 'user', text: 'Owner Hub' },
       { view: 'agent-field-team', icon: 'user', text: 'Field team' },
+      { view: 'partner-listings', icon: 'tag', text: 'Partner listings' },
     ] },
     { label: 'Manage', items: [
       { view: 'listing-import', icon: 'layers', text: 'Import listings' },
@@ -170,11 +171,13 @@ export const NAV_CONFIG = {
       { view: 'owner-agent-hub', icon: 'user', text: 'Agent Hub' },
       { view: 'owner-agent-directory', icon: 'layers', text: 'Agent directory' },
       { view: 'owner-field-team', icon: 'user', text: 'Field team' },
+      { view: 'owner-partners', icon: 'link', text: 'Partner agents' },
       { view: 'owner-holds', icon: 'cal', text: 'Hold requests' },
     ] },
     { label: 'Tools', items: [
       { view: 'listing-import', icon: 'layers', text: 'Import listings' },
       { view: 'notif-settings', icon: 'gear', text: 'Notifications' },
+      { view: 'settings', icon: 'gear', text: 'Settings' },
     ] },
   ],
   client: [
@@ -186,6 +189,7 @@ export const NAV_CONFIG = {
       { view: 'client-explore', icon: 'home2', text: 'Explore Stays' },
       { view: 'client-saved', icon: 'book', text: 'Saved' },
       { view: 'notif-settings', icon: 'gear', text: 'Notification settings' },
+      { view: 'settings', icon: 'gear', text: 'Settings' },
     ] },
   ],
   field: [
@@ -194,6 +198,9 @@ export const NAV_CONFIG = {
       { view: 'field-messages', icon: 'msg', text: 'Inbox' },
       { view: 'field-calendar', icon: 'cal', text: 'Calendar' },
       { view: 'field-properties', icon: 'home2', text: 'Homes' },
+    ] },
+    { label: 'Account', items: [
+      { view: 'settings', icon: 'gear', text: 'Settings' },
     ] },
   ],
 };

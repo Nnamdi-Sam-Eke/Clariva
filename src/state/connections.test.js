@@ -76,4 +76,13 @@ describe('auto jobs: listing change watcher', () => {
     expect(agentsToNotify({ listing: listings[0], actorAgentId: 'A1', links, listings }).sort()).toEqual(['A2', 'A3']);
     expect(agentsToNotify({ listing: { ...listings[0], ownerId: undefined }, links, listings })).toEqual([]);
   });
+
+  it('describes price changes in the listing’s currency', () => {
+    const before = {
+      id: 'L9', ownerId: 'O1', agentId: 'A1', name: 'Lekki Studio', type: 'Studio', rate: 50000, cleaningFee: 10000, currency: 'NGN', published: true,
+    };
+    const summary = diffListing(before, { ...before, rate: 65000, cleaningFee: 12000 }).map((change) => change.summary);
+    expect(summary).toContain('Nightly rate: ₦50,000 → ₦65,000');
+    expect(summary).toContain('Cleaning fee: ₦10,000 → ₦12,000');
+  });
 });

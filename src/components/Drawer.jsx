@@ -2,6 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import Icon from './Icon';
 import BookingDatePicker from './BookingDatePicker';
 import { policyFor, CANCELLATION_POLICIES } from '../lib/policies';
+import { applyOffer, isLive } from '../lib/partner';
+import {
+  CURRENCIES, CURRENCY_CODES, NEW_LISTING_RATE, currencyOf, formatMoney, listingCurrency, reservationCurrency,
+} from '../lib/money';
 
 function AuditTimeline({ entries, ownerById, agentById }) {
   if (!entries.length) return null;
@@ -57,6 +61,7 @@ export default function Drawer({
   RESERVATIONS,
   maintenanceBlocks = [],
   dayRules = [],
+  partnerOffers = [],
   auditHistory = [],
   reviews = [],
   reviewResponses = [],
@@ -152,6 +157,7 @@ export default function Drawer({
       const r = resById(top.id);
       const g = r.offlineBooking ? null : guestById(r.guest);
       const l = listingById(r.listing);
+      const cur = reservationCurrency(r, l);
       return (
         <>
           <div className="drawer-section">
@@ -161,7 +167,19 @@ export default function Drawer({
           </div>
           <div className="drawer-section"><div className="drawer-label">Guest</div><div className="drawer-card">{g ? <><button className="chip-link" type="button" onClick={() => openGuest(g.id)}><Icon name="link" />{g.name}</button><div style={{ color: 'var(--ink-soft)', fontSize: '12.5px', marginTop: '3px' }}>{g.vip ? 'VIP · ' : ''}{g.stays} previous stays</div></> : <><b>{r.offlineGuestName || 'Offline guest'}</b><div className="readonly-note">Reserved offline by {r.bookedByRole === 'owner' ? ownerById(r.bookedById)?.name || 'the owner' : agentById(r.bookedById)?.name || 'the agent'}</div></>}</div></div>
           <div className="drawer-section"><div className="drawer-label">Property</div><div className="drawer-card"><button className="chip-link" type="button" onClick={() => go('listings')}><Icon name="link" />{l.name}</button></div></div>
-          <div className="drawer-section"><div className="drawer-label">Payment</div><div className="drawer-card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}><span className="mono" style={{ fontSize: '15px', fontWeight: 600 }}>${r.paid.toLocaleString()}</span><span className={`pill ${r.paidStatus === 'Paid' ? 'pill-confirmed' : 'pill-pending'}`}>{r.paidStatus}</span></div></div>
+          <div className="drawer-section"><div className="drawer-label">Payment</div><div className="drawer-card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}><span className="mono" style={{ fontSize: '15px', fontWeight: 600 }}>{formatMoney(r.paid, cur)}</span><span className={`pill ${r.paidStatus === 'Paid' ? 'pill-confirmed' : 'pill-pending'}`}>{r.paidStatus}</span></div></div>
+          {r.partner && currentRole !== 'client' && (
+            <div className="drawer-section">
+              <div className="drawer-label">Partner booking</div>
+              <div className="drawer-card partner-split">
+                <div>Booked through {agentById(r.partner.agentId)?.name || 'a partner agent'} · {r.partner.markupPercent}% markup</div>
+                <div className="partner-split-row"><span>Owner receives</span><strong>{formatMoney(r.partner.ownerTotal, cur)}</strong></div>
+                <div className="partner-split-row"><span>Partner markup</span><strong>{formatMoney(r.partner.markupTotal, cur)}</strong></div>
+                <div className="partner-split-row"><span>Guest pays</span><strong>{formatMoney(r.partner.guestTotal, cur)}</strong></div>
+                <div className="readonly-note">Payment is settled between you and the partner outside Clariva for now.</div>
+              </div>
+            </div>
+          )}
           <div className="drawer-section"><div className="drawer-label">Channel</div><div className="drawer-card sync-pill" style={{ display: 'inline-flex' }}><span className="sync-dot" />{r.channel} · Synced 2m ago</div></div>
           <div className="drawer-section"><div className="drawer-label">Special requests</div><div className="drawer-card" style={{ fontSize: '13px' }}>{r.request}</div></div>
           <div className="drawer-section"><div className="drawer-label">Tasks</div><div className="drawer-card">{r.tasks.length ? r.tasks.map((task, idx) => (
@@ -208,7 +226,9 @@ export default function Drawer({
     }
 
     if (top.type === 'listing') {
-      const l = listingById(top.id);
+      const baseListing = listingById(top.id);
+      const liveOffer = top.offerId && baseListing ? partnerOffers.find((offer) => offer.id === top.offerId && offer.listingId === baseListing.id && isLive(offer)) : null;
+      const l = liveOffer ? applyOffer(baseListing, liveOffer) : baseListing;
       if (!l) return null;
       const agent = agentById(l.agentId);
       const listingReviews = reviews.filter((review) => review.listing === l.id);
@@ -222,11 +242,12 @@ export default function Drawer({
       return (
         <>
           <div className="drawer-section" id="listing-gallery">{renderGallery(l)}</div>
+          {l.offerId && <div className="drawer-section"><div className="drawer-label">Listed by</div><div className="drawer-card">{agentById(l.partnerAgentId)?.name || 'Partner agent'}</div></div>}
           <div className="drawer-section"><div className="drawer-label">Type</div><div className="drawer-card">{l.type}</div></div>
-          <div className="drawer-section"><div className="drawer-label">Nightly rate</div><div className="drawer-card mono" style={{ fontSize: '16px', fontWeight: 600 }}>${l.rate}/night</div></div>
+          <div className="drawer-section"><div className="drawer-label">Nightly rate</div><div className="drawer-card mono" style={{ fontSize: '16px', fontWeight: 600 }}>{formatMoney(l.rate, listingCurrency(l))}/night</div></div>
           <div className="drawer-section"><div className="drawer-label">Booking terms</div><div className="drawer-card booking-policies">
             <div>{l.instantBook ? 'Instant book — confirmed as soon as a guest books' : 'Request to book — the agent confirms each request'}</div>
-            <div>Minimum stay: {l.minNights > 1 ? `${l.minNights} nights` : '1 night'}{l.cleaningFee > 0 ? ` · Cleaning fee $${l.cleaningFee}` : ''}</div>
+            <div>Minimum stay: {l.minNights > 1 ? `${l.minNights} nights` : '1 night'}{l.cleaningFee > 0 ? ` · Cleaning fee ${formatMoney(l.cleaningFee, listingCurrency(l))}` : ''}</div>
             <div>{policyFor(l).label} cancellation — {policyFor(l).summary}</div>
           </div></div>
           {currentRole !== 'client' && (
@@ -275,8 +296,8 @@ export default function Drawer({
             </div>
           </>}
           {currentRole === 'client' && <>
-            <div className="drawer-section"><button className="btn btn-primary" type="button" style={{ width: '100%', justifyContent: 'center' }} onClick={() => onStartBooking(l.id)}>Book now</button></div>
-            <div className="drawer-section"><button className="btn btn-ghost" type="button" style={{ width: '100%', justifyContent: 'center' }} onClick={() => onMessageListingAgent(l.id)}>Message agent</button></div>
+            <div className="drawer-section"><button className="btn btn-primary" type="button" style={{ width: '100%', justifyContent: 'center' }} onClick={() => onStartBooking(l.id, l.offerId)}>Book now</button></div>
+            <div className="drawer-section"><button className="btn btn-ghost" type="button" style={{ width: '100%', justifyContent: 'center' }} onClick={() => onMessageListingAgent(l.id, l.offerId)}>Message agent</button></div>
           </>}
           {currentRole !== 'client' && <AuditTimeline entries={listingAudit} ownerById={ownerById} agentById={agentById} />}
         </>
@@ -344,16 +365,19 @@ export default function Drawer({
     }
 
     if (top.type === 'booking-form') {
-      const listing = listingById(top.id);
-      if (!listing) return <div className="drawer-section" role="alert">This listing is no longer available.</div>;
+      const baseListing = listingById(top.id);
+      if (!baseListing) return <div className="drawer-section" role="alert">This listing is no longer available.</div>;
+      const liveOffer = top.offerId ? partnerOffers.find((offer) => offer.id === top.offerId && offer.listingId === baseListing.id && isLive(offer)) : null;
+      if (top.offerId && !liveOffer) return <div className="drawer-section" role="alert">This offer is no longer available.</div>;
+      const listing = liveOffer ? applyOffer(baseListing, liveOffer) : baseListing;
       return (
-        <form onSubmit={(event) => onRequestBooking(event, listing.id)} noValidate>
+        <form onSubmit={(event) => onRequestBooking(event, listing.id, liveOffer?.id)} noValidate>
           <div className="drawer-section">
             <div className="drawer-label">Request for</div>
-            <div className="drawer-card">{listing.name} · ${listing.rate}/night{listing.instantBook ? ' · Instant book' : ''}</div>
+            <div className="drawer-card">{listing.name} · {formatMoney(listing.rate, listingCurrency(listing))}/night{listing.instantBook ? ' · Instant book' : ''}{liveOffer ? ` · Listed by ${agentById(liveOffer.agentId)?.name || 'a partner agent'}` : ''}</div>
           </div>
           <div className="drawer-section">
-            <BookingDatePicker listingId={listing.id} reservations={RESERVATIONS} bookingError={bookingError} listing={listing} dayRules={dayRules} showPrice enforceMinStay />
+            <BookingDatePicker listingId={listing.id} reservations={RESERVATIONS} bookingError={bookingError} listing={baseListing} dayRules={dayRules} showPrice enforceMinStay markupPercent={liveOffer?.markupPercent || 0} />
           </div>
           <div className="drawer-section">
             <div className="drawer-label">Good to know</div>
@@ -382,21 +406,33 @@ export default function Drawer({
 
     if (top.type === 'listing-edit' && editDraft) {
       const showOwnerField = currentRole === 'agent';
+      const editCurrencyLocked = RESERVATIONS.some((item) => item.listing === editDraft.id);
       return (
         <>
           <div className="drawer-section">{renderEditGallery()}</div>
           <div className="drawer-section"><label className="drawer-label" htmlFor="edit-name">Building / apartment name</label><input type="text" id="edit-name" className="drawer-input" placeholder="e.g. Villa Lagos" defaultValue={editDraft.name || ''} /></div>
           <div className="drawer-section"><label className="drawer-label" htmlFor="edit-type">Type</label><input type="text" id="edit-type" className="drawer-input" placeholder="e.g. Apartment · 2bd" defaultValue={editDraft.type || ''} /></div>
-          <div className="drawer-section"><label className="drawer-label" htmlFor="edit-rate">Nightly rate ($)</label><input type="number" id="edit-rate" className="drawer-input" min="1" defaultValue={editDraft.rate || 100} /></div>
+          <div className="drawer-section">
+            <label className="drawer-label" htmlFor="edit-currency">Currency</label>
+            <select id="edit-currency" className="drawer-input" defaultValue={currencyOf(editDraft.currency)} disabled={editCurrencyLocked}>
+              {CURRENCY_CODES.map((code) => <option key={code} value={code}>{CURRENCIES[code].label}</option>)}
+            </select>
+            {editCurrencyLocked && <div className="readonly-note">The currency is locked because this property already has bookings.</div>}
+            <label className="drawer-label" htmlFor="edit-rate">Nightly rate</label><input type="number" id="edit-rate" className="drawer-input" min="1" defaultValue={editDraft.rate || NEW_LISTING_RATE} />
+          </div>
           <div className="drawer-section">
             <div className="drawer-label">Booking settings</div>
-            <label className="drawer-label" htmlFor="edit-cleaning-fee">Cleaning fee ($, optional)</label><input type="number" id="edit-cleaning-fee" className="drawer-input" min="0" defaultValue={editDraft.cleaningFee || 0} />
+            <label className="drawer-label" htmlFor="edit-cleaning-fee">Cleaning fee (optional)</label><input type="number" id="edit-cleaning-fee" className="drawer-input" min="0" defaultValue={editDraft.cleaningFee || 0} />
             <label className="drawer-label" htmlFor="edit-min-nights">Standard minimum stay (nights)</label><input type="number" id="edit-min-nights" className="drawer-input" min="1" max="90" defaultValue={editDraft.minNights || 1} />
             <label className="drawer-label" htmlFor="edit-cancellation">Cancellation policy</label>
             <select id="edit-cancellation" className="drawer-input" defaultValue={editDraft.cancellationPolicy || 'flexible'}>
               {Object.entries(CANCELLATION_POLICIES).map(([key, item]) => <option value={key} key={key}>{item.label} — {item.summary}</option>)}
             </select>
             <label className="day-controls-check" htmlFor="edit-instant-book"><input type="checkbox" id="edit-instant-book" defaultChecked={Boolean(editDraft.instantBook)} /> Instant book — guests are confirmed without waiting for the agent</label>
+            {currentRole === 'owner' && <>
+              <label className="day-controls-check" htmlFor="edit-partner-open"><input type="checkbox" id="edit-partner-open" defaultChecked={Boolean(editDraft.partnerOpen)} /> Open to partner agents — other agents can ask to offer this property</label>
+              <label className="drawer-label" htmlFor="edit-partner-max">Highest markup a partner may add (%)</label><input type="number" id="edit-partner-max" className="drawer-input" min="0" max="100" defaultValue={Number.isInteger(editDraft.partnerMaxMarkup) ? editDraft.partnerMaxMarkup : 20} />
+            </>}
           </div>
           {showOwnerField && <div className="drawer-section"><label className="drawer-label" htmlFor="edit-owner">Owner</label><input type="text" id="edit-owner" className="drawer-input" placeholder="Owner's name — leave blank if they don't use Clariva" defaultValue={editDraft.ownerId ? (ownerById(editDraft.ownerId)?.name || '') : (editDraft.ownerName || '')} /><div className="readonly-note" style={{ marginTop: '4px' }}>Matches an existing owner's name → links to their account. Otherwise it's saved as unlisted, and you manage it directly.</div></div>}
           <div className="drawer-section"><label className="drawer-label" htmlFor="edit-amenities">Features & perks <span className="readonly-note">(one per line)</span></label><textarea id="edit-amenities" className="drawer-input" rows="5" maxLength="2000" placeholder={'Wi-Fi\nSwimming pool\nTable tennis'} defaultValue={(editDraft.amenities || []).join('\n')} /></div>
@@ -425,12 +461,14 @@ export default function Drawer({
         <div className="drawer-head">
           <button className="drawer-back" type="button" aria-label="Go back" onClick={drawerBack} style={{ display: drawerStack.length > 1 ? 'flex' : 'none' }}>←</button>
           {top?.type === 'listing' && <button className="drawer-expand" type="button" aria-label={isExpanded ? 'Restore listing details panel' : 'Expand listing details'} onClick={() => setIsExpanded((expanded) => !expanded)}>{isExpanded ? '↙' : '⛶'}</button>}
-          <div id="drawer-title" style={{ fontWeight: 600, fontSize: '14.5px', flex: 1 }}>{drawerTitle}</div>
+          <h2 id="drawer-title" style={{ margin: 0, fontWeight: 600, fontSize: '14.5px', flex: 1 }}>{drawerTitle}</h2>
           <button className="drawer-close" type="button" aria-label="Close details panel" onClick={closeDrawer}>✕</button>
         </div>
-        {top?.type === 'listing' && !isExpanded && <button
+        {top?.type === 'listing' && !isExpanded && <div
           className="drawer-resize-handle"
-          type="button"
+          role="separator"
+          aria-orientation="vertical"
+          tabIndex={0}
           aria-label="Resize listing details panel"
           aria-valuemin={400}
           aria-valuemax={typeof window === 'undefined' ? 1440 : window.innerWidth}

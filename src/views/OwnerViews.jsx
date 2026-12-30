@@ -6,6 +6,9 @@ import { OwnerAgentDirectoryView, OwnerHoldRequestsView } from './ConnectionView
 import ProfileAvatar from '../components/ProfileAvatar';
 import CatalogueShareButton from '../components/CatalogueShareButton';
 import { ReservationsView } from './AgentViews';
+import {
+  NEW_LISTING_CURRENCY, formatMoney, formatRate, formatTotals, listingCurrency, reservationCurrency, sumByCurrency,
+} from '../lib/money';
 
 function OwnerDashboardTasks({ tasks, go }) {
   const openTasks = tasks.filter((task) => !task.done);
@@ -44,7 +47,7 @@ function OwnerDashboardTasks({ tasks, go }) {
 export function OwnerDashboardView({ context }) {
   const {
     ownerById, currentOwner, ownerListings, ownerReservations, pendingOwnerRequests = [],
-    go, activateSubagent, subagents = [], ownerTasks = [],
+    go, activateSubagent, subagents = [], ownerTasks = [], listingById,
   } = context;
 
   const [showSubagentModal, setShowSubagentModal] = useState(false);
@@ -57,8 +60,10 @@ export function OwnerDashboardView({ context }) {
   const avgOcc = props.length
     ? Math.round(props.reduce((sum, l) => sum + parseInt(l.occ, 10), 0) / props.length)
     : 0;
-  const paidTotal = ownerReservations.filter((r) => r.paidStatus === 'Paid').reduce((sum, r) => sum + r.paid, 0);
-  const pending = ownerReservations.filter((r) => r.paidStatus !== 'Paid').reduce((sum, r) => sum + r.paid, 0);
+  const emptyCurrency = props[0] ? listingCurrency(props[0]) : NEW_LISTING_CURRENCY;
+  const currencyOfStay = (r) => reservationCurrency(r, listingById(r.listing));
+  const paidTotal = sumByCurrency(ownerReservations.filter((r) => r.paidStatus === 'Paid'), (r) => r.paid, currencyOfStay);
+  const pending = sumByCurrency(ownerReservations.filter((r) => r.paidStatus !== 'Paid'), (r) => r.paid, currencyOfStay);
   const confirmedStays = ownerReservations.filter((reservation) => reservation.status === 'confirmed').length;
   const openTasks = ownerTasks.filter((task) => task.ownerId === currentOwner && !task.done).length;
   const existingSubagent = (subagents || []).find((s) => s.linkedOwnerId === currentOwner);
@@ -120,7 +125,7 @@ export function OwnerDashboardView({ context }) {
         <div className="card kpi"><div className="kpi-label">Your properties</div><div className="kpi-value mono-num">{props.length}</div><div className="kpi-footnote">In your portfolio</div></div>
         <div className="card kpi"><div className="kpi-label">Avg. occupancy</div><div className="kpi-value">{avgOcc}%</div><div className="kpi-footnote">Across your homes</div></div>
         <div className="card kpi"><div className="kpi-label">Confirmed stays</div><div className="kpi-value mono-num">{confirmedStays}</div><div className="kpi-footnote">Your agent manages bookings</div></div>
-        <div className="card kpi"><div className="kpi-label">Revenue collected</div><div className="kpi-value mono-num">${paidTotal.toLocaleString()}</div><div className="kpi-footnote">${pending.toLocaleString()} pending payout</div></div>
+        <div className="card kpi"><div className="kpi-label">Revenue collected</div><div className="kpi-value mono-num">{formatTotals(paidTotal, emptyCurrency)}</div><div className="kpi-footnote">{formatTotals(pending, emptyCurrency)} pending payout</div></div>
       </div>
 
       <div className="dashboard-columns owner-dashboard-columns">
@@ -136,7 +141,7 @@ export function OwnerDashboardView({ context }) {
                 <div className="owner-property-info">
                   <b>{listing.name}</b>
                   <span>{listing.type}</span>
-                  <div className="owner-property-rate">${listing.rate}<small> / night</small></div>
+                  <div className="owner-property-rate">{formatRate(listing)}<small> / night</small></div>
                 </div>
               </article>
             ))}
@@ -279,7 +284,7 @@ export function OwnerListingsView({ context }) {
               <button className="chip-link" type="button" onClick={() => openListing(l.id)} style={{ fontSize: '14.5px', fontWeight: 600, marginBottom: '2px' }}>{l.name}</button>
               <div className="listing-meta">{l.type} · {l.agentId ? <>managed by {agentById(l.agentId)?.name || 'your agent'}</> : <><span className="needs-agent-tag">Needs an agent</span> · <button className="chip-link" type="button" onClick={() => go('owner-agent-directory')}>Find an agent</button></>}</div>
               <div className="listing-stats">
-                <span className="price-tag">${l.rate}/night</span>
+                <span className="price-tag">{formatRate(l)}/night</span>
                 <button className="chip-link" type="button" onClick={() => openListingEditor(l.id)}><Icon name="link" />Edit listing</button>
               </div>
             </div>
@@ -296,12 +301,13 @@ export function OwnerFinancialsView({ context }) {
 
     return <div className="view active">
       <div className="page-head"><div><h1 className="page-title">Financials</h1><div className="page-sub">Statements for your properties — the same reservation ledger your agent works from, filtered to you and locked to view-only.</div></div></div>
-      <div className="card">
+      <div className="card" role="region" aria-label="Financial statements" tabIndex={0}>
         <table>
           <thead><tr><th>Reservation</th><th>Property</th><th>Dates</th><th>Gross</th><th>Management fee (15%)</th><th>Net payout</th><th>Status</th></tr></thead>
           <tbody>
             {ownerReservations.slice().sort((a, b) => a.in.localeCompare(b.in)).map((r) => {
               const l = listingById(r.listing);
+              const cur = reservationCurrency(r, l);
               const fee = Math.round(r.paid * 0.15);
               const net = r.paid - fee;
               return (
@@ -309,9 +315,9 @@ export function OwnerFinancialsView({ context }) {
                   <td className="mono">{r.id}</td>
                   <td>{l.name}</td>
                   <td>{fmtDate(r.in)} → {fmtDate(r.out)}</td>
-                  <td className="mono">${r.paid.toLocaleString()}</td>
-                  <td className="mono">${fee.toLocaleString()}</td>
-                  <td className="mono" style={{ fontWeight: 600 }}>${net.toLocaleString()}</td>
+                  <td className="mono">{formatMoney(r.paid, cur)}</td>
+                  <td className="mono">{formatMoney(fee, cur)}</td>
+                  <td className="mono" style={{ fontWeight: 600 }}>{formatMoney(net, cur)}</td>
                   <td><span className={`pill ${r.paidStatus === 'Paid' ? 'pill-confirmed' : 'pill-pending'}`}>{r.paidStatus}</span></td>
                 </tr>
               );
@@ -376,7 +382,7 @@ export function OwnerAgentHubView({ context }) {
                 onClick={() => openProfile('agent', a.id, a)}
               >
                 <ProfileAvatar person={a} />
-                <span className="profile-chat-copy"><b>{a.name}</b><small>{a.role} · manages {managed || 'your portfolio'}</small></span>
+                <span className="profile-chat-copy"><b>{a.name}</b><small data-text={`${a.role} · manages ${managed || 'your portfolio'}`} /></span>
               </button>
               <button
                 className="btn btn-ghost"
@@ -629,7 +635,7 @@ export function OwnerOnsiteChatView({ context }) {
             onClick={() => openProfile('agent', hostAgent.id, hostAgent)}
           >
             <ProfileAvatar person={hostAgent} />
-            <span className="profile-chat-copy"><b>{hostAgent.name}</b><small>{hostAgent.role} · View host profile</small></span>
+            <span className="profile-chat-copy"><b>{hostAgent.name}</b><small data-text={`${hostAgent.role} · View host profile`} /></span>
           </button>
         </div>
       )}
@@ -697,6 +703,7 @@ export function OwnerOnsiteChatView({ context }) {
 }
 
 import FieldTeamView from './FieldTeamView';
+import { OwnerPartnersView } from './PartnerViews';
 
 export default function OwnerViews({ view, context }) {
   switch (view) {
@@ -709,6 +716,7 @@ export default function OwnerViews({ view, context }) {
     case 'owner-job-updates': return <OwnerJobUpdatesView context={context} />;
     case 'owner-agent-hub': return <OwnerAgentHubView context={context} />;
     case 'owner-agent-directory': return <OwnerAgentDirectoryView context={context} />;
+    case 'owner-partners': return <OwnerPartnersView context={context} />;
     case 'owner-field-team': return <FieldTeamView context={context} />;
     case 'owner-holds': return <OwnerHoldRequestsView context={context} />;
     case 'owner-tasks': return <OwnerTasksView context={context} />;

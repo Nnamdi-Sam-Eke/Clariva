@@ -59,3 +59,24 @@ describe('field-worker invites', () => {
     expect(listingsForLink({ principalRole: 'agent', principalId: 'A1' }, listings).map((l) => l.id)).toEqual(['L9']);
   });
 });
+
+import { releaseJobs } from './invites';
+
+describe('releasing jobs when a worker leaves', () => {
+  it('unassigns only that team’s jobs for that worker', () => {
+    const reservations = [
+      { id: 'R1', listing: 'L1', tasks: [{ t: 'Clean', assignee: 'F1' }, { t: 'Key', assignee: 'F2' }] },
+      { id: 'R2', listing: 'L2', tasks: [{ t: 'Clean', assignee: 'F1' }] },
+    ];
+    const ownerTasks = [
+      { id: 'T1', listingId: 'L1', assigneeId: 'F1', assigneeName: 'Bisi' },
+      { id: 'T2', listingId: 'L2', assigneeId: 'F1', assigneeName: 'Bisi' },
+    ];
+    const result = releaseJobs({ reservations, ownerTasks }, 'F1', ['L1']);
+    expect(result.released).toBe(2);
+    expect(result.reservations[0].tasks).toEqual([{ t: 'Clean', assignee: undefined }, { t: 'Key', assignee: 'F2' }]);
+    expect(result.reservations[1]).toBe(reservations[1]);
+    expect(result.ownerTasks[0]).toMatchObject({ assigneeId: null, assigneeName: null });
+    expect(result.ownerTasks[1]).toBe(ownerTasks[1]);
+  });
+});

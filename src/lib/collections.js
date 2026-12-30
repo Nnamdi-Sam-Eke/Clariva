@@ -56,4 +56,5 @@ export const COLLECTIONS = {
   ownerOnsiteThreads: 'ownerOnsiteThreads',
   maintenanceBlocks: 'maintenanceBlocks',
   subagents: 'subagents',
+  publicProfiles: 'publicProfiles',
 };

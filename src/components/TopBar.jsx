@@ -74,7 +74,7 @@ export default function TopBar({
   };
 
   return (
-    <div className="topbar">
+    <header className="topbar">
       <button
         className="mobile-menu-toggle"
         type="button"
@@ -193,18 +193,18 @@ export default function TopBar({
             className="avatar avatar-button"
             id="avatar"
             type="button"
-            aria-label={`View ${profileName}'s profile`}
             title="View profile"
             onClick={onOpenProfile}
           >
+            <span className="sr-only">{`View ${profileName}'s profile`}</span>
             {profilePhotoURL
               ? <img src={profilePhotoURL} alt="" />
-              : profileInitials}
+              : <span aria-hidden="true">{profileInitials}</span>}
           </button>
         ) : (
           <div className="avatar" id="avatar">{profileInitials}</div>
         )}
       </div>
-    </div>
+    </header>
   );
 }

@@ -4,6 +4,8 @@
  * to move behind Firestore rules / Cloud Functions without rewriting the UI.
  */
 
+import { formatMoney, listingCurrency } from '../lib/money';
+
 export const AGENT_LINKS_KEY = 'clariva.agent-links.v1';
 export const HOLD_REQUESTS_KEY = 'clariva.hold-requests.v1';
 
@@ -127,7 +129,7 @@ export function findDateConflict({ listingId, in: checkIn, out: checkOut, reserv
 
 // ——— Auto jobs: what counts as a change worth telling a connected agent about ———
 
-const money = (value) => `$${Number(value).toLocaleString('en-US')}`;
+const money = (value, currency) => formatMoney(value, currency);
 const GUIDE_LABELS = {
   checkIn: 'Check-in time',
   checkOut: 'Check-out time',
@@ -152,10 +154,13 @@ export function diffListing(before, after) {
   if (before.name !== after.name) push('name', 'Name', before.name, after.name, `Renamed from “${before.name}” to “${after.name}”`);
   if (before.type !== after.type) push('type', 'Type', before.type, after.type, `Type changed: ${before.type} → ${after.type}`);
   if (Number(before.rate) !== Number(after.rate)) {
-    push('rate', 'Nightly rate', before.rate, after.rate, `Nightly rate: ${money(before.rate)} → ${money(after.rate)}`);
+    push('rate', 'Nightly rate', before.rate, after.rate, `Nightly rate: ${money(before.rate, listingCurrency(before))} → ${money(after.rate, listingCurrency(after))}`);
+  }
+  if (listingCurrency(before) !== listingCurrency(after)) {
+    push('currency', 'Currency', listingCurrency(before), listingCurrency(after), `Currency: ${listingCurrency(before)} → ${listingCurrency(after)}`);
   }
   if ((Number(before.cleaningFee) || 0) !== (Number(after.cleaningFee) || 0)) {
-    push('cleaningFee', 'Cleaning fee', before.cleaningFee || 0, after.cleaningFee || 0, `Cleaning fee: ${money(before.cleaningFee || 0)} → ${money(after.cleaningFee || 0)}`);
+    push('cleaningFee', 'Cleaning fee', before.cleaningFee || 0, after.cleaningFee || 0, `Cleaning fee: ${money(before.cleaningFee || 0, listingCurrency(before))} → ${money(after.cleaningFee || 0, listingCurrency(after))}`);
   }
   if ((Number(before.minNights) || 1) !== (Number(after.minNights) || 1)) {
     push('minNights', 'Minimum stay', before.minNights || 1, after.minNights || 1, `Minimum stay: ${before.minNights || 1} → ${after.minNights || 1} nights`);

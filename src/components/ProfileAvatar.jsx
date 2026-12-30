@@ -10,10 +10,9 @@ function initials(name = '') {
 
 export default function ProfileAvatar({ person, name = person?.name || 'Clariva member', className = 'profile-mini-avatar' }) {
   return (
-    <span className={className} aria-hidden="true">
-      {person?.photoURL
-        ? <img src={person.photoURL} alt="" />
-        : initials(name)}
+    // The initials are drawn by CSS (data-initials), so they are never read out or counted as the button's visible text.
+    <span className={className} aria-hidden="true" data-initials={person?.photoURL ? undefined : initials(name)}>
+      {person?.photoURL ? <img src={person.photoURL} alt="" /> : null}
     </span>
   );
 }

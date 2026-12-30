@@ -15,10 +15,10 @@ export default function PropertyPhoto({ listing, className = 'property-photo', c
       ) : (
         <span className="property-photo-empty" aria-hidden="true">
           <Icon name="home2" />
-          <small>{listing?.photos?.[0]?.label || 'Photos coming soon'}</small>
+          <small data-text={listing?.photos?.[0]?.label || 'Photos coming soon'} />
         </span>
       )}
-      {count > 1 && <span className="property-photo-count" aria-hidden="true">{count} photos</span>}
+      {count > 1 && <span className="property-photo-count" aria-hidden="true" data-text={`${count} photos`} />}
       {children}
     </span>
   );

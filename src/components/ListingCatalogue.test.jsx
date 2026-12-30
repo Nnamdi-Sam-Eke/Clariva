@@ -31,7 +31,8 @@ describe('ListingCatalogue', () => {
 
     fireEvent.change(screen.getByLabelText('Location'), { target: { value: 'lagos' } });
     fireEvent.change(screen.getByLabelText('Property type'), { target: { value: 'Apartment' } });
-    fireEvent.change(screen.getByLabelText('Max $/night'), { target: { value: '120' } });
+    fireEvent.change(screen.getByLabelText('Currency'), { target: { value: 'USD' } });
+    fireEvent.change(screen.getByLabelText('Max price / night'), { target: { value: '120' } });
 
     expect(screen.getByText('Garden Flat')).toBeTruthy();
     expect(screen.queryByText('City Villa')).toBeNull();

@@ -1,0 +1,41 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function userProfile() {
+      return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function canManageListing(listingId) {
+      let listing = firestore.get(/databases/(default)/documents/listings/$(listingId)).data;
+      return (userProfile().role in ['agent', 'subagent'] &&
+          listing.agentId == userProfile().get('agentProfileId', request.auth.uid)) ||
+        (userProfile().role == 'owner' &&
+          listing.ownerId == userProfile().get('ownerProfileId', request.auth.uid));
+    }
+
+    match /users/{userId}/profile/{imageName} {
+      allow read: if signedIn();
+      allow write: if signedIn() && request.auth.uid == userId &&
+        request.resource.size < 5 * 1024 * 1024 &&
+        request.resource.contentType.matches('image/(jpeg|png|webp)');
+    }
+
+    match /users/{userId}/listing-uploads/{imageName} {
+      allow read: if signedIn();
+      allow write: if signedIn() && request.auth.uid == userId &&
+        request.resource.size < 10 * 1024 * 1024 &&
+        request.resource.contentType.matches('image/(jpeg|png|webp)');
+    }
+
+    match /listings/{listingId}/photos/{imageName} {
+      allow read: if signedIn();
+      allow write: if signedIn() && canManageListing(listingId) &&
+        request.resource.size < 10 * 1024 * 1024 &&
+        request.resource.contentType.matches('image/(jpeg|png|webp)');
+    }
+  }
+}

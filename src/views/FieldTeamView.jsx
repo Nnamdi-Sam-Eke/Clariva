@@ -36,9 +36,11 @@ export default function FieldTeamView({ context }) {
 
   const canInvite = principal.role === 'owner' || myListings.length > 0;
 
-  const create = (event) => {
+  const create = async (event) => {
     event.preventDefault();
-    const invite = createFieldInvite({ label, roleTitle });
+    // Signed in, the server makes the invite, so wait for it.
+    const invite = await createFieldInvite({ label, roleTitle });
+    if (!invite) return;
     setFresh(invite);
     setLabel('');
   };

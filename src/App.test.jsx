@@ -15,6 +15,10 @@ function getFutureStay() {
   const checkIn = new Date();
   checkIn.setHours(0, 0, 0, 0);
   checkIn.setDate(checkIn.getDate() + 60);
+  // Keep the whole stay inside one calendar month so the date picker shows every night on one page
+  // (otherwise the test would fail whenever today is 60 days before a month-end).
+  const lastDay = (date) => new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+  if (checkIn.getDate() + 4 > lastDay(checkIn)) checkIn.setDate(checkIn.getDate() + 10);
   const checkOut = new Date(checkIn);
   checkOut.setDate(checkOut.getDate() + 4);
   return { checkIn, checkOut };
@@ -139,11 +143,11 @@ describe('Clariva app workflows', () => {
     await user.click(screen.getByRole('button', { name: 'Agent', exact: true }));
     await user.click(screen.getByRole('button', { name: 'Calendar' }));
     expect(await screen.findByRole('button', {
-      name: new RegExp(`Sarah Johnson, Villa Lagos, ${shortDate(checkIn)} to ${shortDate(checkOut)}, pending`),
+      name: new RegExp(`Sarah Johnson · [A-Za-z.]+ · Pending, Villa Lagos, ${shortDate(checkIn)} to ${shortDate(checkOut)}, pending`),
     })).toBeTruthy();
     await user.click(screen.getByRole('button', { name: /Reservations/ }));
     const requestRow = await screen.findByRole('row', { name: new RegExp(matchedId) });
-    await user.click(within(requestRow).getByRole('button', { name: '$ 0' }));
+    await user.click(within(requestRow).getByRole('button', { name: '$0' }));
     const reservationDialog = await screen.findByRole('dialog', { name: `Reservation ${matchedId}` });
     expect(within(reservationDialog).getByText('2 guests')).toBeTruthy();
   }, 15000);
@@ -218,7 +222,7 @@ describe('Clariva app workflows', () => {
     for (let index = 0; index < calendarPagesTo(checkIn); index += 1) {
       await user.click(await screen.findByRole('button', { name: 'Next month' }, { timeout: 10000 }));
     }
-    const agentHold = screen.getByRole('button', { name: new RegExp(`Offline hold · Adaeze Nwosu, Villa Lagos,`) });
+    const agentHold = screen.getByRole('button', { name: new RegExp(`Offline hold · Adaeze Nwosu.*Villa Lagos,`) });
     expect(agentHold).toBeTruthy();
 
     await user.click(screen.getByRole('button', { name: 'Client', exact: true }));
@@ -328,7 +332,7 @@ describe('Clariva app workflows', () => {
     const details = await screen.findByRole('dialog', { name: 'Villa Lagos' });
     expect(within(details).getByText(/5.0\/5/)).toBeTruthy();
     expect(within(details).getByText('Wonderful stay and thoughtful host.')).toBeTruthy();
-    const resizeHandle = within(details).getByRole('button', { name: 'Resize listing details panel' });
+    const resizeHandle = within(details).getByRole('separator', { name: 'Resize listing details panel' });
     const previousWidth = Number(resizeHandle.getAttribute('aria-valuenow'));
     fireEvent.keyDown(resizeHandle, { key: 'ArrowLeft' });
     expect(Number(resizeHandle.getAttribute('aria-valuenow'))).toBe(previousWidth + 40);
@@ -342,16 +346,21 @@ describe('Clariva app workflows', () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(screen.getByRole('button', { name: 'Calendar' }));
-    expect((await screen.findAllByRole('button', { name: /Sarah Johnson, Villa Lagos/ })).length).toBeGreaterThan(0);
+    // The seeded stays sit a few days either side of today, so near a month boundary they can be on the previous page.
+    await screen.findByLabelText('Filter calendar by property');
+    if (!screen.queryAllByRole('button', { name: /Sarah Johnson.*Villa Lagos/ }).length) {
+      await user.click(screen.getByRole('button', { name: /Previous month/i }));
+    }
+    expect((await screen.findAllByRole('button', { name: /Sarah Johnson.*Villa Lagos/ })).length).toBeGreaterThan(0);
     fireEvent.change(screen.getByLabelText('Filter calendar by property'), { target: { value: 'L3' } });
     fireEvent.change(screen.getByLabelText('Filter calendar by reservation status'), { target: { value: 'pending' } });
-    expect(screen.getByRole('button', { name: /Tom Becker, Beach House/ })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /Sarah Johnson, Villa Lagos/ })).toBeNull();
+    expect(screen.getByRole('button', { name: /Tom Becker.*Beach House/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Sarah Johnson.*Villa Lagos/ })).toBeNull();
     fireEvent.change(screen.getByLabelText('Filter calendar by owner'), { target: { value: 'O3' } });
     fireEvent.change(screen.getByLabelText('Filter calendar by agent'), { target: { value: 'A2' } });
     expect(screen.getByText('No listings match these filters.')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('Filter calendar by agent'), { target: { value: 'A1' } });
-    expect(screen.getByRole('button', { name: /Tom Becker, Beach House/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Tom Becker.*Beach House/ })).toBeTruthy();
   });
 
   it('creates/removes maintenance blocks, blocks client availability and audits both changes', async () => {
@@ -924,8 +933,8 @@ describe('Clariva app workflows', () => {
     expect(within(listingDrawer).getByRole('button', { name: '+ Add photo' })).toBeTruthy();
     await user.type(screen.getByLabelText('Building / apartment name'), 'Harbor View');
     await user.type(screen.getByLabelText('Type'), 'Apartment');
-    await user.clear(screen.getByLabelText('Nightly rate ($)'));
-    await user.type(screen.getByLabelText('Nightly rate ($)'), '150');
+    await user.clear(screen.getByLabelText('Nightly rate'));
+    await user.type(screen.getByLabelText('Nightly rate'), '150');
     await user.click(screen.getByRole('button', { name: 'Add listing', exact: true }));
     const harborCard = await screen.findByRole('button', { name: /Harbor View/ });
     expect(harborCard).toBeTruthy();
@@ -1210,18 +1219,22 @@ describe('Clariva app workflows', () => {
     await user.click(screen.getByRole('button', { name: '+ Add listing' }));
     await user.type(screen.getByLabelText('Building / apartment name'), 'Courtyard Studio');
     await user.type(screen.getByLabelText('Type'), 'Studio');
-    fireEvent.change(screen.getByLabelText('Nightly rate ($)'), { target: { value: '0' } });
+    // New listings start in naira at ₦50,000.
+    expect(screen.getByLabelText('Currency').value).toBe('NGN');
+    expect(screen.getByLabelText('Nightly rate').value).toBe('50000');
+    fireEvent.change(screen.getByLabelText('Nightly rate'), { target: { value: '0' } });
     await user.click(screen.getByRole('button', { name: 'Add listing', exact: true }));
-    expect(screen.getByRole('status').textContent).toContain('greater than zero');
+    expect(screen.getByRole('status').textContent).toContain('Enter a nightly rate between ₦1 and ₦50,000,000');
     expect(window.localStorage.getItem('clariva.listings.v1')).toBeNull();
 
-    fireEvent.change(screen.getByLabelText('Nightly rate ($)'), { target: { value: '150' } });
+    fireEvent.change(screen.getByLabelText('Nightly rate'), { target: { value: '150' } });
     await user.click(screen.getByRole('button', { name: 'Add listing', exact: true }));
     await waitFor(() => {
       expect(JSON.parse(window.localStorage.getItem('clariva.listings.v1')).at(-1)).toMatchObject({
         name: 'Courtyard Studio',
         type: 'Studio',
         rate: 150,
+        currency: 'NGN',
       });
     });
 

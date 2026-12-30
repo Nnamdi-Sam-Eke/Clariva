@@ -23,7 +23,7 @@ describe('local catalogue links', () => {
     const { catalogue } = resolveShare(shares, token, listings);
     expect(catalogue.listings.map((l) => l.id)).toEqual(['L1']);
     expect(catalogue.listings[0]).toEqual({
-      id: 'L1', name: 'Villa', type: 'Property', rate: 200, location: '', amenities: ['Wifi'], photos: [{ type: 'image', src: 'data:x', label: 'Front' }],
+      id: 'L1', name: 'Villa', type: 'Property', rate: 200, currency: 'USD', location: '', amenities: ['Wifi'], photos: [{ type: 'image', src: 'data:x', label: 'Front' }],
     });
     expect(JSON.stringify(catalogue)).not.toMatch(/secret|1234/);
     expect(publicListing({ id: 'x' }).name).toBe('Stay');
