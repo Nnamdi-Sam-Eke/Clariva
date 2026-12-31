@@ -24,8 +24,13 @@ describe('AuthScreen', () => {
     const user = userEvent.setup();
     render(<AuthScreen onAuthenticated={vi.fn()} onContinueDemo={vi.fn()} />);
 
+    const signInTab = screen.getByRole('tab', { name: 'Sign in' });
+    const signUpTab = screen.getByRole('tab', { name: 'Sign up' });
+    expect(signInTab.getAttribute('aria-selected')).toBe('true');
+    expect(signUpTab.getAttribute('aria-selected')).toBe('false');
     expect(screen.getByRole('button', { name: 'Sign in' })).toBeTruthy();
-    await user.click(screen.getByRole('button', { name: 'Sign up' }));
+    await user.click(signUpTab);
+    expect(signUpTab.getAttribute('aria-selected')).toBe('true');
     expect(screen.getByRole('button', { name: 'Create account' })).toBeTruthy();
     expect(screen.getByText(/Full name/i)).toBeTruthy();
     expect(screen.getByText(/Role/i)).toBeTruthy();
@@ -85,7 +90,7 @@ describe('AuthScreen', () => {
     });
 
     render(<AuthScreen onAuthenticated={onAuthenticated} onContinueDemo={vi.fn()} />);
-    await user.click(screen.getByRole('button', { name: 'Sign up' }));
+    await user.click(screen.getByRole('tab', { name: 'Sign up' }));
 
     const textboxes = screen.getAllByRole('textbox');
     // name then email
@@ -164,7 +169,7 @@ describe('AuthScreen', () => {
     const onAuthenticated = vi.fn();
     mockSignUp.mockResolvedValue({ user: { uid: 'u1', emailVerified: false }, profile: { role: 'owner' }, verificationSent: true });
     render(<AuthScreen onAuthenticated={onAuthenticated} />);
-    await user.click(screen.getByRole('button', { name: 'Sign up' }));
+    await user.click(screen.getByRole('tab', { name: 'Sign up' }));
     const [nameBox, emailBox] = screen.getAllByRole('textbox');
     await user.type(nameBox, 'Ada');
     await user.type(emailBox, 'ada@test.com');
@@ -179,7 +184,7 @@ describe('AuthScreen', () => {
     const onAuthenticated = vi.fn();
     mockSignUp.mockResolvedValue({ user: { uid: 'u2' }, profile: { role: 'owner' } });
     render(<AuthScreen onAuthenticated={onAuthenticated} />);
-    await user.click(screen.getByRole('button', { name: 'Sign up' }));
+    await user.click(screen.getByRole('tab', { name: 'Sign up' }));
     const [nameBox, emailBox] = screen.getAllByRole('textbox');
     await user.type(nameBox, 'Ada');
     await user.type(emailBox, 'ada@test.com');
@@ -211,7 +216,7 @@ describe('AuthScreen', () => {
     });
     // The agreement checkbox only appears when signing up.
     expect(screen.queryByRole('checkbox')).toBeNull();
-    await user.click(screen.getByRole('button', { name: 'Sign up' }));
+    await user.click(screen.getByRole('tab', { name: 'Sign up' }));
     const agree = screen.getByRole('checkbox', { name: /I agree/ }).closest('label');
     expect(within(agree).getByRole('link', { name: /Terms of Service/ }).getAttribute('href')).toBe('?page=terms');
     expect(within(agree).getByRole('link', { name: /Privacy Policy/ }).getAttribute('href')).toBe('?page=privacy');

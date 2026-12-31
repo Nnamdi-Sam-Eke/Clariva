@@ -46,6 +46,7 @@ function planRequest({
     ownerUid: actor.uid,
     agentId,
     listingIds: ids,
+    listingNames: Object.fromEntries(ids.map((id) => [id, (listingsById[id] && typeof listingsById[id].name === 'string' ? listingsById[id].name : '')])),
     status: 'pending',
     message: typeof message === 'string' ? message.trim() : '',
     requestedAt: now,

@@ -86,6 +86,7 @@ export default function Drawer({
   const previousFocus = useRef(null);
   const [isExpanded, setIsExpanded] = useState(false);
   const [drawerWidth, setDrawerWidth] = useState(460);
+  const [isResizing, setIsResizing] = useState(false);
   const isOpen = drawerStack.length > 0;
   const top = drawerStack[drawerStack.length - 1];
   const focusKey = top ? `${top.type}:${top.id}` : '';
@@ -457,7 +458,7 @@ export default function Drawer({
   return (
     <>
       <button className={`backdrop ${isOpen ? 'show' : ''}`} type="button" aria-label="Close details panel" tabIndex={isOpen ? 0 : -1} onClick={closeDrawer} />
-      <div ref={drawerRef} className={`drawer ${isOpen ? 'show' : ''}${isExpanded ? ' expanded' : ''}`} style={top?.type === 'listing' && !isExpanded ? { '--drawer-width': `${drawerWidth}px` } : undefined} role="dialog" aria-modal={isOpen ? 'true' : undefined} aria-labelledby="drawer-title" aria-hidden={!isOpen} tabIndex="-1">
+      <div ref={drawerRef} className={`drawer ${isOpen ? 'show' : ''}${isExpanded ? ' expanded' : ''}${isResizing ? ' resizing' : ''}`} style={top?.type === 'listing' && !isExpanded ? { '--drawer-width': `${drawerWidth}px` } : undefined} role="dialog" aria-modal={isOpen ? 'true' : undefined} aria-labelledby="drawer-title" aria-hidden={!isOpen} tabIndex="-1">
         <div className="drawer-head">
           <button className="drawer-back" type="button" aria-label="Go back" onClick={drawerBack} style={{ display: drawerStack.length > 1 ? 'flex' : 'none' }}>←</button>
           {top?.type === 'listing' && <button className="drawer-expand" type="button" aria-label={isExpanded ? 'Restore listing details panel' : 'Expand listing details'} onClick={() => setIsExpanded((expanded) => !expanded)}>{isExpanded ? '↙' : '⛶'}</button>}
@@ -473,11 +474,16 @@ export default function Drawer({
           aria-valuemin={400}
           aria-valuemax={typeof window === 'undefined' ? 1440 : window.innerWidth}
           aria-valuenow={drawerWidth}
-          onPointerDown={(event) => event.currentTarget.setPointerCapture(event.pointerId)}
+          onPointerDown={(event) => {
+            setIsResizing(true);
+            event.currentTarget.setPointerCapture(event.pointerId);
+          }}
           onPointerMove={(event) => {
             if (event.buttons !== 1) return;
             setDrawerWidth(Math.max(400, Math.min(window.innerWidth, window.innerWidth - event.clientX)));
           }}
+          onPointerUp={() => setIsResizing(false)}
+          onPointerCancel={() => setIsResizing(false)}
           onKeyDown={(event) => {
             if (event.key === 'ArrowLeft') setDrawerWidth((width) => Math.min(window.innerWidth, width + 40));
             if (event.key === 'ArrowRight') setDrawerWidth((width) => Math.max(400, width - 40));

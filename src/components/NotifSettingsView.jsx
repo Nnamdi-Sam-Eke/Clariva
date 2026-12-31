@@ -1,12 +1,26 @@
 import { CATEGORIES, CHANNELS } from '../lib/notifications';
+import { getOneSignalAppId, isIOSStandaloneNeeded, isPushSupported, isStandaloneMode } from '../lib/pushNotifications';
+import PWAInstallButton from './PWAInstallButton';
 
-/** Per-person notification settings: which kinds of updates, and which channels carry them. */
+/** Per-person notification settings: which kinds of updates, which channels carry them, and this device's push registration. */
 export default function NotifSettingsView({ context }) {
   const {
-    myNotifPrefs, setMyNotifPref, requestBrowserNotifyPermission, setStatusMessage, go,
+    myNotifPrefs,
+    setMyNotifPref,
+    requestBrowserNotifyPermission,
+    setStatusMessage,
+    go,
+    isCloudAccount,
+    pushDeviceState = {},
+    enableDevicePush,
+    disableDevicePush,
   } = context;
   const prefs = myNotifPrefs;
   const permission = typeof Notification !== 'undefined' ? Notification.permission : 'unsupported';
+  const pushSupported = isPushSupported();
+  const oneSignalConfigured = Boolean(getOneSignalAppId());
+  const iosInstallNeeded = typeof navigator !== 'undefined'
+    && isIOSStandaloneNeeded({ userAgent: navigator.userAgent, isStandalone: isStandaloneMode() });
 
   const Row = ({ item }) => (
     <label className="notif-pref-row">
@@ -14,7 +28,12 @@ export default function NotifSettingsView({ context }) {
         <strong>{item.label}</strong>
         <small>{item.hint}</small>
       </span>
-      <input type="checkbox" aria-label={item.label} checked={prefs[item.key] !== false} onChange={(event) => setMyNotifPref(item.key, event.target.checked)} />
+      <input
+        type="checkbox"
+        aria-label={item.label}
+        checked={prefs[item.key] !== false}
+        onChange={(event) => setMyNotifPref(item.key, event.target.checked)}
+      />
     </label>
   );
 
@@ -23,7 +42,7 @@ export default function NotifSettingsView({ context }) {
       <div className="page-head">
         <div>
           <h1 className="page-title">Notification preferences</h1>
-          <div className="page-sub">Choose what you hear about and how. These settings are just for you.</div>
+          <div className="page-sub">Choose what you hear about and how. These settings follow your account across devices.</div>
         </div>
         <button type="button" className="btn btn-ghost" onClick={() => go('notifications')}>Back to notifications</button>
       </div>
@@ -38,7 +57,7 @@ export default function NotifSettingsView({ context }) {
           <div>
             <button
               type="button"
-              className="btn btn-primary"
+              className="btn btn-ghost"
               onClick={() => {
                 requestBrowserNotifyPermission?.();
                 setStatusMessage?.('Browser notification permission requested.');
@@ -48,7 +67,48 @@ export default function NotifSettingsView({ context }) {
             </button>
             <p className="readonly-note" style={{ marginTop: 10 }}>
               {permission === 'granted' ? 'Browser alerts are allowed.' : permission === 'denied' ? 'Browser alerts are blocked in your browser settings.' : permission === 'unsupported' ? 'This browser does not support alerts.' : 'Your browser will ask for permission.'}
-              {' '}Email and phone push are saved as your choice now and start working when accounts move online.
+              {' '}Email choices are saved for future email delivery.
+            </p>
+          </div>
+
+          <div className="push-device-box" aria-label="Push alerts on this device">
+            <div className="push-device-actions">
+              {isCloudAccount && enableDevicePush && (
+                pushDeviceState.registered ? (
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    disabled={pushDeviceState.busy}
+                    onClick={disableDevicePush}
+                  >
+                    {pushDeviceState.busy ? 'Updating…' : 'Turn off push on this device'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={pushDeviceState.busy}
+                    onClick={enableDevicePush}
+                  >
+                    {pushDeviceState.busy ? 'Enabling…' : 'Enable push on this device'}
+                  </button>
+                )
+              )}
+              <PWAInstallButton variant="ghost" />
+            </div>
+            <p className="push-status-text">
+              {pushDeviceState.message
+                || (!isCloudAccount
+                  ? 'Sign in with a verified account to receive background push alerts on your phone, tablet, or laptop.'
+                  : iosInstallNeeded
+                    ? 'On iPhone or iPad, add Clariva to your Home Screen first so iOS allows background push alerts.'
+                    : pushDeviceState.registered
+                      ? 'This device is subscribed via OneSignal for background push alerts even when Clariva is closed.'
+                      : !pushSupported
+                        ? 'This browser does not support Web Push notifications.'
+                        : !oneSignalConfigured
+                          ? 'OneSignal is ready — set VITE_ONESIGNAL_APP_ID to enable live push alerts on this device.'
+                          : 'Get lock-screen alerts on this device even when Clariva is closed.')}
             </p>
           </div>
         </section>

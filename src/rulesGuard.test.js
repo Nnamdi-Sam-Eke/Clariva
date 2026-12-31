@@ -56,9 +56,17 @@ describe('firestore.rules stays narrow', () => {
     expect(block('notices')).toMatch(/agentId == agentProfileId\(\)/);
     expect(block('notices')).toMatch(/agentId != 'all'/);
     expect(block('notifications')).toMatch(/recipientId == ownProfileId\(\)/);
+    expect(block('notifications')).toMatch(/allow create: if false;/);
     expect(block('clientNotifications')).toMatch(/guest == guestProfileId\(\)/);
+    expect(block('clientNotifications')).toMatch(/allow create, delete: if false;/);
+    expect(block('auditHistory')).toMatch(/allow create: if false;/);
     expect(block('auditHistory')).toMatch(/allow update, delete: if false/);
-    expect(block('userSettings')).toMatch(/allow read, write: if signedIn\(\) && userId == uid\(\)/);
+    expect(block('reviews')).toMatch(/allow create: if false;/);
+    expect(block('reviewResponses')).toMatch(/allow create: if false;/);
+    expect(block('agentReviews')).toMatch(/allow create: if false;/);
+    expect(block('userSettings')).toMatch(/allow read, write: if verified\(\) && userId == uid\(\)/);
+    expect(block('pushTokens')).toMatch(/allow read, delete: if verified\(\) && userId == uid\(\)/);
+    expect(rules).toMatch(/function validListingData\(data\)/);
   });
 
   it('lets clients read but never write records that Cloud Functions own', () => {
@@ -84,7 +92,7 @@ describe('firestore.rules stays narrow', () => {
 
   it('keeps sub-agents to the owner who made them', () => {
     const text = block('subagents');
-    expect(text).toMatch(/allow read, delete: if signedIn\(\) && isOwner\(\) && resource.data.linkedOwnerId == ownerProfileId\(\)/);
+    expect(text).toMatch(/allow read, delete: if verified\(\) && isOwner\(\) && resource.data.linkedOwnerId == ownerProfileId\(\)/);
     expect(text).not.toMatch(/isSubagent\(\)/);
   });
 });

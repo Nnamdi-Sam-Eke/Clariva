@@ -302,3 +302,34 @@ Known gaps:
    with the right totals and a `quote`.
 7. Owner: end the partnership. The listing disappears for guests; the booking already made keeps its price.
 8. Run `npm run test:emulators` and send me any failures.
+
+### Stage 3: notifications, reviews and audit history
+
+What changed:
+
+- **In-app notifications (`notifications`):** Server-only creation via `emitNotifications` in Cloud Functions and Firestore triggers (`onListingWrite`, `onNoticeCreated`, `onNoticeUpdated`, `onHoldRequestWritten`, `onConversationWritten`, `onOwnerOnsiteThreadWritten`, plus booking, link, invite, calendar rule, maintenance block, partner, and review callables). Respects each recipient's `userSettings/{uid}.notifPrefsMap`, skips the actor, and deduplicates unread items with the same `dedupeKey`. Delivery is **in-app only** (browser alerts when tab is open in background; no email or phone push yet).
+- **Guest notifications unified:** Server booking decisions write directly to `notifications` (`recipientRole: 'client'`). The client merges unified `notifications` into the guest **Booking updates** feed and stops writing to `clientNotifications` (kept read-only as a legacy archive so existing unread records can still be marked read).
+- **Server-verified reviews (`reviews`, `reviewResponses`, `agentReviews`):** Five callables (`submitStayReview`, `submitReviewResponse`, `saveAgentReview`, `deleteAgentReview`, `replyToAgentReview`) enforce completed confirmed stays, one review per stay, rating `1–5`, text caps, owner-agent connection checks, and single reply per review. Pure planning logic lives in `functions/lib/records.js` (unit tested in `src/functionsRecords.test.js`). Direct client writes are blocked.
+- **Immutable change history (`auditHistory`):** Written strictly by Cloud Functions and `onListingWrite` / `onHoldRequestWritten` triggers. Readable only by the listing's owner and agent; client create/update/delete are denied. `onListingWrite` also keeps denormalized `ownerId`, `agentId`, and `published` fields on `reviews` and `reviewResponses` synchronized.
+
+### Stage 4: personal settings (`userSettings/{uid}`)
+
+What changed:
+
+- Each signed-in user stores one private settings document (`userSettings/{uid}`) synced across devices via `useSyncedUserSetting`:
+  - `notifPrefsMap`: per-category alert choices and browser-alert toggle (no longer falls back to legacy `localStorage` when signed in).
+  - `agentSettings`: listing defaults (`currency`, `rate`, `cleaningFee`, `cancellationPolicy`) and agent professional profile (`headline`, `serviceAreas`, `languages`, `yearsExperience`, mirrored alongside `users/{uid}`).
+  - `guideMap`: setup-guide hidden flag and visited views.
+- Read/write rules require `verified() && userId == uid()`.
+
+### Stage 5b: verified-email enforcement, listing validation, hardening & runbook
+
+What changed:
+
+- **Verified email:** `verified()` (`request.auth != null && request.auth.token.email_verified == true`) is enforced across workspace rules in `firestore.rules`, all rules in `storage.rules`, and `requireAuth` in `functions/index.js` (public `getSharedCatalogue` and `getFieldInvite` remain open; `users` read/create and `publicProfiles` stay `signedIn()` so new signups can verify their email).
+- **Listing validation:** `validListingData()` in `firestore.rules` enforces name/type lengths, allowed currencies (`NGN` / `USD`), rate and cleaning-fee caps matching `src/lib/money.js`, `minNights` (`1–90`), boolean flags, `partnerMaxMarkup` (`0–100`), and list caps (`photos <= 20`, `amenities <= 40`).
+- **Function hardening:** `setGlobalOptions({ maxInstances: 20 })` is configured globally; `updateReservation` re-checks `dayRules` and `maintenanceBlocks` when a host changes stay dates.
+- **Deploy runbook:** Added `functions/docs/deploy-runbook.md` covering pre-flight checks, deploy order, 4-role smoke test, rollback steps, and monitoring.
+
+Not yet run in this environment: `npm run test:emulators` (Java is not installed) and live deploy to `clariva-35369`.
+

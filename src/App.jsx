@@ -128,10 +128,25 @@ import {
   cancelAgentLinkCloud,
   respondToAgentLinkCloud,
   deleteMyAccountCloud,
+  submitStayReviewCloud,
+  submitReviewResponseCloud,
+  saveAgentReviewCloud,
+  deleteAgentReviewCloud,
+  replyToAgentReviewCloud,
 } from './lib/firestoreApi';
 import { createFirestoreAdapter } from './lib/cloudAdapter';
 import { useSyncedCollection, useSyncedUserSetting } from './state/cloudStore';
 import { useServerCalendars } from './state/serverCalendars';
+import OfflineIndicator from './components/OfflineIndicator';
+import {
+  disableDevicePush as disableOneSignalPush,
+  enableDevicePush as enableOneSignalPush,
+  getOneSignalOptedIn,
+  getStoredOptIn,
+  listenForegroundPush,
+  loginOneSignal,
+  logoutOneSignal,
+} from './lib/pushNotifications';
 
 // One shared connection to Firestore for every synced store.
 const cloudAdapter = createFirestoreAdapter();
@@ -469,6 +484,24 @@ function App() {
   const [profileTarget, setProfileTarget] = useState(null);
   const [drawerStack, setDrawerStack] = useState([]);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(() => {
+    try { return window.localStorage.getItem('clariva.sidebar-collapsed') === 'true'; } catch { return false; }
+  });
+  const [theme, setTheme] = useState(() => {
+    try {
+      const saved = window.localStorage.getItem('clariva.theme');
+      if (saved === 'dark' || saved === 'light') return saved;
+    } catch { /* ignore */ }
+    return 'light';
+  });
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme;
+    try { window.localStorage.setItem('clariva.theme', theme); } catch { /* ignore */ }
+  }, [theme]);
+  useEffect(() => {
+    try { window.localStorage.setItem('clariva.sidebar-collapsed', String(isSidebarCollapsed)); } catch { /* ignore */ }
+  }, [isSidebarCollapsed]);
   const signedInRoleForSave = authSession?.profile?.role === 'subagent' ? 'agent' : authSession?.profile?.role;
   const cloudWorkspaceEnabled = !demoMode && Boolean(authSession?.user?.uid);
   const cloudProfileId = currentRole === 'agent'
@@ -712,20 +745,24 @@ function App() {
       scopes: currentRole === 'client' ? [[['guest', '==', cloudProfileId]]] : [],
     },
   );
-  const reviewListingIds = useMemo(() => {
-    if (!cloudWorkspaceEnabled) return [];
-    if (currentRole === 'owner') return listings.filter((listing) => listing.ownerId === cloudProfileId).map((listing) => listing.id).slice(0, 30);
-    if (currentRole === 'agent') return listings.filter((listing) => listing.agentId === cloudProfileId).map((listing) => listing.id).slice(0, 30);
-    if (currentRole === 'client') return listings.filter((listing) => listing.published !== false).map((listing) => listing.id).slice(0, 30);
-    return [];
-  }, [cloudProfileId, cloudWorkspaceEnabled, currentRole, listings]);
   const reviewScopes = useMemo(() => {
     if (!cloudWorkspaceEnabled) return [];
-    const scopes = [];
-    if (reviewListingIds.length > 0) scopes.push([['listing', 'in', reviewListingIds]]);
-    if (currentRole === 'client' && cloudProfileId) scopes.push([['guest', '==', cloudProfileId]]);
-    return scopes;
-  }, [cloudProfileId, cloudWorkspaceEnabled, currentRole, reviewListingIds]);
+    if (currentRole === 'owner' && cloudProfileId) return [[['ownerId', '==', cloudProfileId]]];
+    if (currentRole === 'agent' && cloudProfileId) return [[['agentId', '==', cloudProfileId]]];
+    if (currentRole === 'client') {
+      const scopes = [[['published', '==', true]]];
+      if (cloudProfileId) scopes.push([['guest', '==', cloudProfileId]]);
+      return scopes;
+    }
+    return [];
+  }, [cloudProfileId, cloudWorkspaceEnabled, currentRole]);
+  const reviewResponseScopes = useMemo(() => {
+    if (!cloudWorkspaceEnabled) return [];
+    if (currentRole === 'owner' && cloudProfileId) return [[['ownerId', '==', cloudProfileId]]];
+    if (currentRole === 'agent' && cloudProfileId) return [[['agentId', '==', cloudProfileId]]];
+    if (currentRole === 'client') return [[['published', '==', true]]];
+    return [];
+  }, [cloudProfileId, cloudWorkspaceEnabled, currentRole]);
   const [reviews, setReviews, reviewsStorageError] = useSyncedCollection('clariva.reviews.v1', [], isReviewArray, {
     enabled: cloudWorkspaceEnabled, adapter: cloudAdapter, collection: 'reviews', scopes: reviewScopes,
   });
@@ -733,7 +770,7 @@ function App() {
     enabled: cloudWorkspaceEnabled,
     adapter: cloudAdapter,
     collection: 'reviewResponses',
-    scopes: reviewListingIds.length > 0 ? [[['listingId', 'in', reviewListingIds]]] : [],
+    scopes: reviewResponseScopes,
   });
   const [localMaintenanceBlocks, setLocalMaintenanceBlocks, localMaintenanceStorageError] = usePersistentState('clariva.maintenance-blocks.v1', MAINTENANCE_BLOCKS_SEED, isMaintenanceBlockArray);
   const [inviteToken, setInviteToken] = useState(() => new URLSearchParams(window.location.search).get('invite'));
@@ -1001,6 +1038,7 @@ function App() {
   ], [cloudWorkspaceEnabled, maintenanceBlocks, reservations, listings, dayRules, serverCalendars.reserved]);
 
   const recordAudit = (entry) => {
+    if (cloudWorkspaceEnabled) return;
     const createdAt = new Date().toISOString();
     const listing = entry.listingId ? listingById(entry.listingId) : null;
     const record = {
@@ -1012,11 +1050,6 @@ function App() {
       ...(listing?.agentId ? { agentId: listing.agentId } : {}),
       createdAt,
     };
-    if (cloudWorkspaceEnabled) {
-      cloudAdapter.commit('auditHistory', { set: [{ id: record.id, data: (({ id, ...rest }) => rest)(record) }] })
-        .catch((error) => console.error('Audit record could not be saved.', error));
-      return;
-    }
     setAuditHistory((previous) => [record, ...previous].slice(0, 1000));
   };
 
@@ -1294,9 +1327,23 @@ function App() {
   const pendingOwnerRequests = ownerReservations.filter((reservation) => (
     (reservation.dateReserved && reservation.status === 'pending') || hasPendingClientAction(reservation)
   ));
-  const unreadClientNotifications = clientNotifications.filter((notification) => (
-    notification.guest === currentGuestClient && !notification.read
-  ));
+  const guestClientNotifications = useMemo(() => {
+    const legacy = clientNotifications.filter((notification) => notification.guest === currentGuestClient);
+    if (!cloudWorkspaceEnabled) {
+      return [...legacy].sort((first, second) => second.createdAt.localeCompare(first.createdAt));
+    }
+    const unified = notifications
+      .filter((item) => item.recipientRole === 'client' && item.recipientId === currentGuestClient && item.category === 'bookings')
+      .map((item) => ({
+        id: item.id,
+        guest: item.recipientId,
+        message: item.body ? `${item.title} — ${item.body}` : item.title,
+        createdAt: item.createdAt,
+        read: Boolean(item.readAt),
+      }));
+    return [...unified, ...legacy].sort((first, second) => second.createdAt.localeCompare(first.createdAt));
+  }, [clientNotifications, cloudWorkspaceEnabled, currentGuestClient, notifications]);
+  const unreadClientNotifications = guestClientNotifications.filter((notification) => !notification.read);
   const agentOwners = useMemo(() => {
     const ids = connectedOwnerIds(currentAgent, { links: effectiveLinks, listings });
     return ids.map(ownerByIdFull).filter(Boolean);
@@ -1672,9 +1719,10 @@ function App() {
     return true;
   };
 
-  const respondToReview = (event, review) => {
+  const respondToReview = async (event, review) => {
     event.preventDefault();
-    const text = String(new FormData(event.currentTarget).get('response') || '').trim();
+    const form = event.currentTarget;
+    const text = String(new FormData(form).get('response') || '').trim();
     if (!text || text.length > 1000) {
       setStatusMessage('Enter a response of up to 1,000 characters.');
       return false;
@@ -1688,11 +1736,25 @@ function App() {
       setStatusMessage('You can only respond to reviews for listings you manage.');
       return false;
     }
+    if (cloudWorkspaceEnabled) {
+      try {
+        await submitReviewResponseCloud({ reviewId: review.id, text });
+        form.reset();
+        setStatusMessage('Review response saved.');
+        return true;
+      } catch (error) {
+        setStatusMessage(error.message || 'Your reply could not be saved.');
+        return false;
+      }
+    }
     const existing = reviewResponses.find((item) => item.reviewId === review.id);
     const response = {
       id: existing?.id || `response-${review.id}`,
       reviewId: review.id,
       listingId: review.listing,
+      ownerId: listing.ownerId || '',
+      agentId: listing.agentId || '',
+      published: listing.published !== false,
       actorRole: currentRole,
       actorId: currentRole === 'owner' ? currentOwner : currentAgent,
       text,
@@ -1708,7 +1770,7 @@ function App() {
       action: existing ? 'review-response-updated' : 'review-response-created',
       details: `${existing ? 'Updated' : 'Replied to'} guest review`,
     });
-    event.currentTarget.reset();
+    form.reset();
     setStatusMessage('Review response saved.');
     return true;
   };
@@ -1821,6 +1883,17 @@ function App() {
       };
 
       return transmitMessage().then(() => {
+        notify({
+          category: 'messages',
+          title: sender === 'agent'
+            ? `New message from ${agentByIdFull(currentAgent)?.name || 'your agent'}`
+            : `New message from ${guestById(currentGuestClient)?.name || 'a guest'}`,
+          body: text.slice(0, 120),
+          dedupeKey: `msg:${guestProfileId}:${sender}`,
+          recipients: sender === 'agent'
+            ? [{ role: 'client', id: recipientProfileId, view: 'client-messages' }]
+            : [{ role: 'agent', id: recipientProfileId, view: 'inbox' }],
+        });
         setConversationSyncError('');
         setStatusMessage('Message sent.');
         return true;
@@ -2113,11 +2186,7 @@ function App() {
         createdAt: updated.updatedAt,
         read: false,
       };
-      if (cloudWorkspaceEnabled) {
-        const { id: notifId, ...notifData } = guestNotification;
-        cloudAdapter.commit('clientNotifications', { set: [{ id: notifId, data: notifData }] })
-          .catch((error) => console.error('Guest notification could not be saved.', error));
-      } else {
+      if (!cloudWorkspaceEnabled) {
         setClientNotifications((previous) => [
           ...previous.filter((notification) => notification.id !== guestNotification.id),
           guestNotification,
@@ -2280,11 +2349,7 @@ function App() {
       createdAt: now,
       read: false,
     };
-    if (cloudWorkspaceEnabled) {
-      const { id: notifId, ...notifData } = clientActionNotification;
-      cloudAdapter.commit('clientNotifications', { set: [{ id: notifId, data: notifData }] })
-        .catch((error) => console.error('Guest notification could not be saved.', error));
-    } else {
+    if (!cloudWorkspaceEnabled) {
       setClientNotifications((previous) => [
         ...previous.filter((notification) => notification.id !== id),
         clientActionNotification,
@@ -2313,12 +2378,16 @@ function App() {
   };
 
   const markClientNotificationRead = (notificationId) => {
+    if (cloudWorkspaceEnabled && notifications.some((item) => item.id === notificationId)) {
+      setNotifications((previous) => markRead(previous, me, notificationId));
+      return;
+    }
     setClientNotifications((previous) => previous.map((notification) => (
       notification.id === notificationId ? { ...notification, read: true } : notification
     )));
   };
 
-  const submitStayReview = (reservationId, rating, comment) => {
+  const submitStayReview = async (reservationId, rating, comment) => {
     const reservation = reservations.find((item) => item.id === reservationId);
     if (!reservation || reservation.guest !== currentGuestClient || reservation.status !== 'confirmed'
       || reservation.out >= todayISO()) {
@@ -2334,11 +2403,25 @@ function App() {
       setStatusMessage('Choose a 1–5 star rating and enter a review of up to 1,000 characters.');
       return false;
     }
+    if (cloudWorkspaceEnabled) {
+      try {
+        await submitStayReviewCloud({ reservationId, rating, comment: normalizedComment });
+        setStatusMessage('Thanks for sharing your stay review.');
+        return true;
+      } catch (error) {
+        setStatusMessage(error.message || 'Your review could not be submitted.');
+        return false;
+      }
+    }
+    const reviewedListing = listingById(reservation.listing);
     setReviews((previous) => [...previous, {
       id: `review-${reservationId}`,
       reservationId,
       guest: currentGuestClient,
       listing: reservation.listing,
+      ownerId: reviewedListing?.ownerId || reservation.ownerId || '',
+      agentId: reviewedListing?.agentId || reservation.agentId || '',
+      published: reviewedListing ? reviewedListing.published !== false : true,
       rating,
       comment: normalizedComment,
       createdAt: new Date().toISOString(),
@@ -3877,23 +3960,15 @@ function App() {
     : currentRole === 'client' ? guestByIdFull(currentGuestClient)
       : currentRole === 'field' ? fieldStaffByIdFull(currentStaff)
         : agentByIdFull(currentAgent)) || {};
-  const prefsOf = (recipient) => resolvePrefs(notifPrefsMap, recipient, notifPrefs);
+  const prefsOf = (recipient) => resolvePrefs(notifPrefsMap, recipient, cloudWorkspaceEnabled ? {} : notifPrefs);
   const myNotifPrefs = prefsOf(me);
   const setMyNotifPref = (key, value) => {
     const k = recipientKey(me);
     setNotifPrefsMap((previous) => ({ ...previous, [k]: { ...(previous[k] || {}), [key]: value } }));
   };
-  // The person who caused an event is never told about it; pass actor = null to tell everyone.
+  // Signed in, the server creates every notification in each person's inbox; locally, the demo handles it.
   const notify = (draft, actor = me) => {
-    if (cloudWorkspaceEnabled) {
-      const { created } = addNotifications(notifications, draft, { actor, prefsOf });
-      if (created.length > 0) {
-        cloudAdapter.commit('notifications', {
-          set: created.map(({ id, ...data }) => ({ id, data })),
-        }).catch((error) => console.error('Notification could not be saved.', error));
-      }
-      return;
-    }
+    if (cloudWorkspaceEnabled) return;
     setNotifications((previous) => addNotifications(previous, draft, { actor, prefsOf }).list);
   };
   const openNotification = (item) => {
@@ -3920,6 +3995,98 @@ function App() {
       try { new Notification(item.title, { body: item.body }); } catch (error) { /* alerts are best-effort */ }
     });
   }, [notifications, me.role, me.id, myNotifPrefs]);
+
+  // ——— OneSignal Web Push (per-device opt-in, user binding, foreground alerts & click deep-linking) ———
+  const [pushDeviceState, setPushDeviceState] = useState({ registered: false, busy: false, message: '' });
+  const pushUid = authSession?.user?.uid || '';
+  const prevPushUidRef = useRef('');
+
+  useEffect(() => {
+    let active = true;
+    const prevUid = prevPushUidRef.current;
+    prevPushUidRef.current = pushUid;
+    if (!cloudWorkspaceEnabled || !pushUid) {
+      if (prevUid && !pushUid) logoutOneSignal();
+      setPushDeviceState({ registered: false, busy: false, message: '' });
+      return () => { active = false; };
+    }
+    setPushDeviceState({ registered: getStoredOptIn(pushUid), busy: false, message: '' });
+    loginOneSignal(pushUid).then(() => getOneSignalOptedIn(pushUid)).then((optedIn) => {
+      if (active) setPushDeviceState((prev) => ({ ...prev, registered: optedIn }));
+    });
+    return () => { active = false; };
+  }, [cloudWorkspaceEnabled, pushUid]);
+
+  useEffect(() => {
+    if (!cloudWorkspaceEnabled || !pushUid) return undefined;
+    let active = true;
+    let unsub = () => {};
+    listenForegroundPush((payload) => {
+      if (!active) return;
+      const title = payload?.title || 'New update';
+      const body = payload?.body || '';
+      setStatusMessage(body ? `${title} — ${body}` : title);
+    }).then((fn) => {
+      if (active) unsub = fn;
+      else fn?.();
+    });
+    return () => {
+      active = false;
+      unsub?.();
+    };
+  }, [cloudWorkspaceEnabled, pushUid]);
+
+  useEffect(() => {
+    if (!cloudWorkspaceEnabled || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const targetView = params.get('view');
+    if (targetView) {
+      go(targetView);
+      params.delete('view');
+      const next = params.toString();
+      window.history.replaceState({}, '', `${window.location.pathname}${next ? `?${next}` : ''}${window.location.hash}`);
+    }
+    // Run once when signed-in workspace mounts.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cloudWorkspaceEnabled]);
+
+  const enableDevicePush = useCallback(async () => {
+    setPushDeviceState((prev) => ({ ...prev, busy: true, message: '' }));
+    try {
+      const result = await enableOneSignalPush({ uid: pushUid });
+      if (result.ok) {
+        setPushDeviceState({
+          registered: true,
+          busy: false,
+          message: `Push alerts enabled on ${result.deviceLabel}.`,
+        });
+        setStatusMessage(`Push alerts enabled on ${result.deviceLabel}.`);
+      } else {
+        setPushDeviceState({ registered: false, busy: false, message: result.message || 'Could not enable push alerts.' });
+      }
+    } catch (error) {
+      setPushDeviceState({
+        registered: false,
+        busy: false,
+        message: error?.message || 'Could not enable push alerts on this device.',
+      });
+    }
+  }, [pushUid]);
+
+  const disableDevicePush = useCallback(async () => {
+    setPushDeviceState((prev) => ({ ...prev, busy: true, message: '' }));
+    try {
+      await disableOneSignalPush({ uid: pushUid });
+      setPushDeviceState({ registered: false, busy: false, message: 'Push alerts turned off on this device.' });
+      setStatusMessage('Push alerts turned off on this device.');
+    } catch (error) {
+      setPushDeviceState((prev) => ({
+        ...prev,
+        busy: false,
+        message: error?.message || 'Could not turn off push alerts on this device.',
+      }));
+    }
+  }, [pushUid]);
 
   // ——— Partner agents ———
   const partnerListings = useMemo(() => partnerOffers.filter(isLive).map((offer) => {
@@ -4038,8 +4205,17 @@ function App() {
     && Boolean(agentId) && agentByIdFull(agentId)?.linkedOwnerId !== currentOwner
     && isConnected(currentOwner, agentId, { links: agentLinks, listings });
 
-  const saveOwnerAgentReview = (agentId, { rating, text }) => {
+  const saveOwnerAgentReview = async (agentId, { rating, text }) => {
     if (!canReviewAgent(agentId)) return 'You can review an agent once they manage one of your properties.';
+    if (cloudWorkspaceEnabled) {
+      try {
+        const res = await saveAgentReviewCloud({ agentId, rating, text });
+        setStatusMessage(res.updated ? 'Your review was updated.' : 'Thanks — your review is now on their profile.');
+        return '';
+      } catch (error) {
+        return error.message || 'Your review could not be saved.';
+      }
+    }
     const result = saveReview(agentReviews, {
       agentId, ownerId: currentOwner, rating, text,
     });
@@ -4054,13 +4230,31 @@ function App() {
     setStatusMessage(result.updated ? 'Your review was updated.' : 'Thanks — your review is now on their profile.');
     return '';
   };
-  const deleteOwnerAgentReview = (reviewId) => {
+  const deleteOwnerAgentReview = async (reviewId) => {
     if (currentRole !== 'owner') return;
+    if (cloudWorkspaceEnabled) {
+      try {
+        await deleteAgentReviewCloud(reviewId);
+        setStatusMessage('Your review was removed.');
+      } catch (error) {
+        setStatusMessage(error.message || 'Your review could not be removed.');
+      }
+      return;
+    }
     setAgentReviews((previous) => removeReview(previous, reviewId, currentOwner));
     setStatusMessage('Your review was removed.');
   };
-  const replyToAgentReview = (reviewId, text) => {
+  const replyToAgentReview = async (reviewId, text) => {
     if (currentRole !== 'agent') return 'Only the reviewed agent can reply.';
+    if (cloudWorkspaceEnabled) {
+      try {
+        await replyToAgentReviewCloud({ reviewId, text });
+        setStatusMessage('Reply posted.');
+        return '';
+      } catch (error) {
+        return error.message || 'Your reply could not be posted.';
+      }
+    }
     const result = saveReply(agentReviews, reviewId, currentAgent, text);
     if (result.error) return result.error;
     setAgentReviews(result.reviews);
@@ -4091,6 +4285,10 @@ function App() {
     if (currentRole !== 'agent') return 'Only agents have a professional profile.';
     const result = readProfessionalFields(values);
     if (result.error) return result.error;
+    setAgentSettings((previous) => ({
+      ...previous,
+      [currentAgent]: { ...(previous[currentAgent] || {}), profile: result.value },
+    }));
     const saved = await saveProfile('agent', currentAgent, {
       ...result.value,
       ...(typeof values.name === 'string' && values.name.trim() ? { name: values.name.trim().slice(0, 100) } : {}),
@@ -4280,9 +4478,7 @@ function App() {
     showSetupGuide,
     AGENTS: allAgents, CAL_START, GUESTS: allGuests, INBOX_THREADS: conversationThreads, RESERVATIONS: reservations,
     roleReservations: reservationsForRole, pendingAgentRequests, pendingOwnerRequests,
-    clientNotifications: clientNotifications
-      .filter((notification) => notification.guest === currentGuestClient)
-      .sort((first, second) => second.createdAt.localeCompare(first.createdAt)),
+    clientNotifications: guestClientNotifications,
     unreadClientNotifications, markClientNotificationRead,
     reviews,
     activeThreadGuest, agentById: agentByIdFull, agentListings, agentOwners, currentAgent,
@@ -4305,6 +4501,7 @@ function App() {
     deleteMyAccount: async () => {
       if (cloudWorkspaceEnabled) {
         await deleteMyAccountCloud();
+        await logoutOneSignal();
         await signOut();
         setAuthSession(false);
         return '';
@@ -4314,6 +4511,7 @@ function App() {
     isCloudAccount: cloudWorkspaceEnabled,
     partnerOffers, partnerListings, requestPartnership, answerPartnership, savePartnerMarkup, changePartnership,
     notifications, me, openNotification, markAllNotificationsRead, clearReadNotifications, myNotifPrefs, setMyNotifPref,
+    pushDeviceState, enableDevicePush, disableDevicePush,
     agentReviews, saveOwnerAgentReview, deleteOwnerAgentReview, replyToAgentReview,
     agentSettings, saveAgentListingDefaults, saveAgentProfessionalProfile, dayRules,
     agentProfile: agentByIdFull(currentAgent),
@@ -4530,7 +4728,7 @@ if (activeView === 'client-calendar') return <CalendarView mode="client" listing
   }
 
   return (
-    <div className={`app ${currentRole}`}>
+    <div className={`app ${currentRole}${isSidebarCollapsed ? ' sidebar-collapsed' : ''}`}>
       <a className="skip-link" href="#main-content">Skip to main content</a>
       <TopBar
         currentRole={currentRole}
@@ -4573,6 +4771,8 @@ if (activeView === 'client-calendar') return <CalendarView mode="client" listing
         profileNameOverride={topbarAuthProfile?.name || topbarSavedProfile.name}
         profilePhotoURL={topbarAuthProfile?.photoURL || topbarSavedProfile.photoURL}
         returnToOwnerPortal={returnToOwnerPortal}
+        theme={theme}
+        onToggleTheme={() => setTheme((current) => (current === 'dark' ? 'light' : 'dark'))}
         onOpenProfile={() => {
           if (currentRole === 'agent') openProfile('agent', currentAgent, currentAgentRecord || authSession?.profile);
           if (currentRole === 'owner') openProfile('owner', currentOwner, ownerById(currentOwner) || authSession?.profile);
@@ -4586,6 +4786,8 @@ if (activeView === 'client-calendar') return <CalendarView mode="client" listing
         activeView={activeView}
         go={go}
         isOpen={isSidebarOpen}
+        isCollapsed={isSidebarCollapsed}
+        onToggleCollapse={() => setIsSidebarCollapsed((collapsed) => !collapsed)}
         onNavigate={() => setIsSidebarOpen(false)}
         onClose={() => setIsSidebarOpen(false)}
       />
@@ -4652,6 +4854,7 @@ if (activeView === 'client-calendar') return <CalendarView mode="client" listing
         isBookingSubmitting={isBookingSubmitting}
         toggleTask={toggleTask}
       />
+      <OfflineIndicator />
     </div>
   );
 }

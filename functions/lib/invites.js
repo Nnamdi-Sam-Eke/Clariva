@@ -155,6 +155,49 @@ function homesFor(link, listings) {
     .map((listing) => listing.id);
 }
 
+const FIELD_RESERVATION_FIELDS = ['listingId', 'in', 'out', 'status', 'tasks', 'guestName'];
+
+/** Builds the stripped-down workspace view (homes and job-relevant stay fields) for a signed-in field worker. */
+function planFieldWorkspace({
+  links = [], listingsByPrincipal = {}, reservations = [],
+} = {}) {
+  const listingsById = new Map();
+  links.forEach((link) => {
+    const key = `${link.principalRole}:${link.principalId}`;
+    const candidates = Array.isArray(listingsByPrincipal[key]) ? listingsByPrincipal[key] : [];
+    const allowed = new Set(homesFor(link, candidates));
+    candidates.forEach((listing) => {
+      if (allowed.has(listing.id) && !listingsById.has(listing.id)) {
+        listingsById.set(listing.id, listing);
+      }
+    });
+  });
+  const allowedHomeIds = new Set(listingsById.keys());
+  const projectedReservations = reservations
+    .filter((stay) => allowedHomeIds.has(stay.listingId || stay.listing))
+    .map((stay) => {
+      const next = { id: stay.id };
+      FIELD_RESERVATION_FIELDS.forEach((field) => {
+        if (stay[field] !== undefined) next[field] = stay[field];
+      });
+      return next;
+    });
+  return {
+    listings: [...listingsById.values()],
+    reservations: projectedReservations,
+  };
+}
+
 module.exports = {
-  INVITE_TTL_DAYS, inviteState, planCreateInvite, planGetInvite, planAcceptInvite, planRevokeInvite, planRemoveLink, planRelease, homesFor,
+  INVITE_TTL_DAYS,
+  FIELD_RESERVATION_FIELDS,
+  inviteState,
+  planCreateInvite,
+  planGetInvite,
+  planAcceptInvite,
+  planRevokeInvite,
+  planRemoveLink,
+  planRelease,
+  homesFor,
+  planFieldWorkspace,
 };

@@ -27,6 +27,12 @@ export default function AuthScreen({
   const [busy, setBusy] = useState(false);
   const [agreed, setAgreed] = useState(false);
 
+  const switchMode = (nextMode) => {
+    setMode(nextMode);
+    setError('');
+    setResetSent(false);
+  };
+
   const submit = async (e) => {
     e.preventDefault();
     setError('');
@@ -56,152 +62,147 @@ export default function AuthScreen({
   };
 
   return (
-    <div
-      style={{
-        minHeight: '100vh',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        background: 'var(--bg, #f6f4ef)',
-        padding: 24,
-      }}
-    >
-      <form
-        onSubmit={submit}
-        className="card"
-        style={{
-          width: 'min(400px, 100%)',
-          padding: 28,
-          boxShadow: '0 12px 40px rgba(0,0,0,0.08)',
-        }}
-      >
-        <div style={{ marginBottom: 20 }}>
-          <div style={{ fontWeight: 700, fontSize: 22, letterSpacing: '-0.02em' }}>Clariva</div>
-          <div className="readonly-note" style={{ marginTop: 4 }}>
+    <div className="auth-page">
+      <form onSubmit={submit} className="card auth-card">
+        <div className="auth-head">
+          <div className="auth-brand">
+            <span className="brand-mark" aria-hidden="true" />
+            <span>Clariva</span>
+          </div>
+          <div className="readonly-note auth-subtitle">
             {mode === 'signin' ? 'Sign in to your workspace' : mode === 'signup' ? 'Create your account' : 'Reset your password'}
           </div>
-          {notice && <div className="readonly-note auth-notice" role="note" style={{ marginTop: 10 }}>{notice}</div>}
+          {notice && <div className="readonly-note auth-notice" role="note">{notice}</div>}
         </div>
 
-        {mode === 'signup' && (
-          <>
-            <label style={{ display: 'block', marginBottom: 12 }}>
-              <span className="readonly-note">Full name</span>
-              <input
-                className="role-select"
-                style={{ width: '100%', marginTop: 4 }}
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                required
-                autoComplete="name"
-              />
-            </label>
-            {!lockedRole && (
-            <label style={{ display: 'block', marginBottom: 12 }}>
-              <span className="readonly-note">Role</span>
-              <select
-                className="role-select"
-                style={{ width: '100%', marginTop: 4 }}
-                value={role}
-                onChange={(e) => setRole(e.target.value)}
-              >
-                {ROLES.map((r) => (
-                  <option key={r.id} value={r.id}>{r.label}</option>
-                ))}
-              </select>
-            </label>
-            )}
-          </>
-        )}
-
-        {resetSent ? (
-          <div role="status" className="readonly-note" style={{ marginBottom: 16 }}>
-            If an account exists for <strong>{email.trim()}</strong>, a password reset link is on its way. Check your inbox and spam folder.
-          </div>
-        ) : (
-        <label style={{ display: 'block', marginBottom: 12 }}>
-          <span className="readonly-note">Email</span>
-          <input
-            className="role-select"
-            style={{ width: '100%', marginTop: 4 }}
-            type="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            required
-            autoComplete="email"
-          />
-        </label>
-        )}
-
         {mode !== 'reset' && (
-          <>
-            <label style={{ display: 'block', marginBottom: mode === 'signin' ? 6 : 16 }}>
-              <span className="readonly-note">Password</span>
-              <input
-                className="role-select"
-                style={{ width: '100%', marginTop: 4 }}
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-                minLength={6}
-                autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
-              />
-            </label>
-
-            {mode === 'signin' && (
-              <div style={{ marginBottom: 14, textAlign: 'right', fontSize: 13 }}>
-                <button type="button" className="chip-link" onClick={() => { setMode('reset'); setError(''); setResetSent(false); }}>
-                  Forgot password?
-                </button>
-              </div>
-            )}
-          </>
-        )}
-
-        {mode === 'signup' && (
-          <label className="terms-agree">
-            <input type="checkbox" checked={agreed} onChange={(event) => setAgreed(event.target.checked)} />
-            <span>
-              I agree to the{' '}
-              <a href="?page=terms" target="_blank" rel="noopener noreferrer">Terms of Service<span className="sr-only"> (opens in a new tab)</span></a>
-              {' '}and{' '}
-              <a href="?page=privacy" target="_blank" rel="noopener noreferrer">Privacy Policy<span className="sr-only"> (opens in a new tab)</span></a>.
-            </span>
-          </label>
-        )}
-
-        {error && (
-          <div role="alert" className="app-alert" style={{ marginBottom: 12 }}>
-            {error}
+          <div
+            className="auth-mode-tabs"
+            role="tablist"
+            aria-label="Account access"
+            style={{ '--auth-tab-idx': mode === 'signup' ? 1 : 0 }}
+          >
+            <span className="auth-mode-thumb" aria-hidden="true" />
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'signin'}
+              className={`auth-mode-pill ${mode === 'signin' ? 'active' : ''}`}
+              onClick={() => switchMode('signin')}
+            >
+              Sign in
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'signup'}
+              className={`auth-mode-pill ${mode === 'signup' ? 'active' : ''}`}
+              onClick={() => switchMode('signup')}
+            >
+              Sign up
+            </button>
           </div>
         )}
 
-        {!resetSent && (
-          <button className="btn btn-primary" type="submit" disabled={busy} style={{ width: '100%' }}>
-            {busy ? 'Please wait…' : mode === 'signin' ? 'Sign in' : mode === 'signup' ? 'Create account' : 'Send reset link'}
-          </button>
-        )}
-
-        <div style={{ marginTop: 16, textAlign: 'center', fontSize: 13 }}>
-          {mode === 'signin' && (
-            <>
-              No account?{' '}
-              <button type="button" className="chip-link" onClick={() => { setMode('signup'); setError(''); }}>
-                Sign up
-              </button>
-            </>
-          )}
+        <div className="auth-panel" key={mode} role={mode !== 'reset' ? 'tabpanel' : undefined}>
           {mode === 'signup' && (
             <>
-              Already registered?{' '}
-              <button type="button" className="chip-link" onClick={() => { setMode('signin'); setError(''); }}>
-                Sign in
-              </button>
+              <label className="auth-field">
+                <span className="readonly-note">Full name</span>
+                <input
+                  className="role-select auth-input"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  required
+                  autoComplete="name"
+                />
+              </label>
+              {!lockedRole && (
+                <label className="auth-field">
+                  <span className="readonly-note">Role</span>
+                  <select
+                    className="role-select auth-input"
+                    value={role}
+                    onChange={(e) => setRole(e.target.value)}
+                  >
+                    {ROLES.map((r) => (
+                      <option key={r.id} value={r.id}>{r.label}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
             </>
           )}
-          {mode === 'reset' && (
+
+          {resetSent ? (
+            <div role="status" className="readonly-note auth-reset-sent">
+              If an account exists for <strong>{email.trim()}</strong>, a password reset link is on its way. Check your inbox and spam folder.
+            </div>
+          ) : (
+            <label className="auth-field">
+              <span className="readonly-note">Email</span>
+              <input
+                className="role-select auth-input"
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                required
+                autoComplete="email"
+              />
+            </label>
+          )}
+
+          {mode !== 'reset' && (
             <>
+              <label className={`auth-field ${mode === 'signin' ? 'auth-field-tight' : ''}`}>
+                <span className="readonly-note">Password</span>
+                <input
+                  className="role-select auth-input"
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  required
+                  minLength={6}
+                  autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
+                />
+              </label>
+
+              {mode === 'signin' && (
+                <div className="auth-forgot">
+                  <button type="button" className="chip-link" onClick={() => switchMode('reset')}>
+                    Forgot password?
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+
+          {mode === 'signup' && (
+            <label className="terms-agree">
+              <input type="checkbox" checked={agreed} onChange={(event) => setAgreed(event.target.checked)} />
+              <span>
+                I agree to the{' '}
+                <a href="?page=terms" target="_blank" rel="noopener noreferrer">Terms of Service<span className="sr-only"> (opens in a new tab)</span></a>
+                {' '}and{' '}
+                <a href="?page=privacy" target="_blank" rel="noopener noreferrer">Privacy Policy<span className="sr-only"> (opens in a new tab)</span></a>.
+              </span>
+            </label>
+          )}
+
+          {error && (
+            <div role="alert" className="app-alert auth-error">
+              {error}
+            </div>
+          )}
+
+          {!resetSent && (
+            <button className="btn btn-primary auth-submit" type="submit" disabled={busy}>
+              {busy ? 'Please wait…' : mode === 'signin' ? 'Sign in' : mode === 'signup' ? 'Create account' : 'Send reset link'}
+            </button>
+          )}
+
+          {mode === 'reset' && (
+            <div className="auth-reset-links">
               {resetSent && (
                 <>
                   <button type="button" className="chip-link" onClick={() => setResetSent(false)}>
@@ -210,18 +211,17 @@ export default function AuthScreen({
                   {' · '}
                 </>
               )}
-              <button type="button" className="chip-link" onClick={() => { setMode('signin'); setError(''); setResetSent(false); }}>
+              <button type="button" className="chip-link" onClick={() => switchMode('signin')}>
                 Back to sign in
               </button>
-            </>
+            </div>
           )}
         </div>
 
         {onContinueDemo && (
           <button
             type="button"
-            className="btn btn-ghost"
-            style={{ width: '100%', marginTop: 12 }}
+            className="btn btn-ghost auth-demo-btn"
             onClick={onContinueDemo}
           >
             Continue offline (demo)
@@ -233,7 +233,7 @@ export default function AuthScreen({
           <a href="?page=privacy" target="_blank" rel="noopener noreferrer">Privacy<span className="sr-only"> Policy (opens in a new tab)</span></a>
         </nav>
 
-        <div className="readonly-note" style={{ marginTop: 16, textAlign: 'center', fontSize: 11 }}>
+        <div className="readonly-note auth-footnote">
           Offline demo uses local data only. Sign in to sync with Firebase.
         </div>
       </form>

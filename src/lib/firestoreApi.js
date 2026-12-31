@@ -664,14 +664,6 @@ export async function markConversationRead(conversationId, readerRole) {
   });
 }
 
-// ——— Health check ———
-export async function firestorePing() {
-  const ref = doc(db, '_health', 'ping');
-  await setDoc(ref, { at: serverTimestamp(), ok: true }, { merge: true });
-  const snap = await getDoc(ref);
-  return snap.exists();
-}
-
 // ——— Owner <-> agent management links (changed only by Cloud Functions) ———
 async function callLinkFunction(name, payload) {
   const response = await httpsCallable(functions, name)(payload);
@@ -723,3 +715,10 @@ export const changePartnershipCloud = ({ offerId, action }) => callLinkFunction(
 
 // ——— Account deletion (handled server-side by Cloud Function) ———
 export const deleteMyAccountCloud = () => callLinkFunction('deleteMyAccount', {});
+
+// ——— Stage 3: Reviews (server-verified by Cloud Functions) ———
+export const submitStayReviewCloud = ({ reservationId, rating, comment }) => callLinkFunction('submitStayReview', { reservationId, rating, comment });
+export const submitReviewResponseCloud = ({ reviewId, text }) => callLinkFunction('submitReviewResponse', { reviewId, text });
+export const saveAgentReviewCloud = ({ agentId, rating, text }) => callLinkFunction('saveAgentReview', { agentId, rating, text });
+export const deleteAgentReviewCloud = (reviewId) => callLinkFunction('deleteAgentReview', { reviewId });
+export const replyToAgentReviewCloud = ({ reviewId, text }) => callLinkFunction('replyToAgentReview', { reviewId, text });

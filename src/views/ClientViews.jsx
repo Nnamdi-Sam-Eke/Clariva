@@ -74,10 +74,10 @@ function ClientStayCard({ reservation, listing, fmtDate, dayIndex, go, openListi
     if (requestClientReservationAction(reservation.id, request)) setRequestType('');
   };
 
-  const sendReview = (event) => {
+  const sendReview = async (event) => {
     event.preventDefault();
     const formData = new FormData(event.currentTarget);
-    const submitted = submitStayReview(
+    const submitted = await submitStayReview(
       reservation.id,
       Number(formData.get('rating')),
       String(formData.get('comment') || ''),

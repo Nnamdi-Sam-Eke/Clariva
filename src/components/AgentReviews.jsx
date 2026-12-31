@@ -14,9 +14,9 @@ export function Stars({ value }) {
 function ReplyForm({ review, onReply }) {
   const [text, setText] = useState('');
   const [error, setError] = useState('');
-  const submit = (event) => {
+  const submit = async (event) => {
     event.preventDefault();
-    const problem = onReply(review.id, text);
+    const problem = await onReply(review.id, text);
     if (problem) setError(problem); else { setText(''); setError(''); }
   };
   return (
@@ -41,9 +41,9 @@ export default function AgentReviews({
   const [editing, setEditing] = useState(false);
   const first = agentName.split(' ')[0];
 
-  const submit = (event) => {
+  const submit = async (event) => {
     event.preventDefault();
-    const problem = onSave({ rating, text });
+    const problem = await onSave({ rating, text });
     if (problem) { setError(problem); return; }
     setError('');
     setEditing(false);

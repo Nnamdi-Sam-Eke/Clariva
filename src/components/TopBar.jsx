@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import Icon from './Icon';
+import PWAInstallButton from './PWAInstallButton';
 
 export default function TopBar({
   currentRole,
@@ -40,6 +41,8 @@ export default function TopBar({
   onOpenProfile,
   unreadNotifications = 0,
   onOpenNotifications,
+  theme = 'light',
+  onToggleTheme = null,
 }) {
   const [activeResult, setActiveResult] = useState(0);
   const brandLabel = isOperatingAsSubagent ? 'Sub-agent' : BRAND_TAG[currentRole];
@@ -92,7 +95,7 @@ export default function TopBar({
       </div>
       <div className="search-container">
         <div className="search">
-        <Icon name="home2" className="search-icon" />
+        <Icon name="search" className="search-icon" />
         <input
           id="global-search"
           type="search"
@@ -136,7 +139,14 @@ export default function TopBar({
       <div className="topbar-right">
         {isDemoMode && (
           <>
-            <div className="role-switch" id="role-switch" role="group" aria-label="Switch app role">
+            <div
+              className="role-switch"
+              id="role-switch"
+              role="group"
+              aria-label="Switch app role"
+              style={{ '--role-idx': Math.max(0, ['agent', 'owner', 'client', 'field'].indexOf(currentRole)) }}
+            >
+              <span className="role-switch-thumb" aria-hidden="true" />
               {['agent', 'owner', 'client', 'field'].map((role) => (
                 <button key={role} className={`role-btn ${currentRole === role ? 'active' : ''}`} type="button" data-role={role} onClick={() => setRole(role)}>
                   {role === 'agent' ? 'Agent' : role === 'owner' ? 'Owner' : role === 'client' ? 'Client' : 'On-site'}
@@ -154,7 +164,6 @@ export default function TopBar({
                 if (currentRole === 'agent') setCurrentAgent(e.target.value);
                 if (currentRole === 'field') setCurrentStaff?.(e.target.value);
               }}
-              style={{ display: 'inline-block' }}
             >
               {currentRole === 'owner' && OWNERS.map((o) => <option key={o.id} value={o.id}>Viewing as {o.name}</option>)}
               {currentRole === 'client' && GUESTS.map((g) => <option key={g.id} value={g.id}>Viewing as {g.name}</option>)}
@@ -162,6 +171,20 @@ export default function TopBar({
               {currentRole === 'field' && FIELD_STAFF.map((f) => <option key={f.id} value={f.id}>Viewing as {f.name}</option>)}
             </select>
           </>
+        )}
+        <PWAInstallButton compact variant="ghost" />
+        {onToggleTheme && (
+          <button
+            type="button"
+            className={`theme-toggle-btn ${theme === 'dark' ? 'is-dark' : ''}`}
+            onClick={onToggleTheme}
+            aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            aria-pressed={theme === 'dark'}
+            title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+          >
+            <span className="theme-icon-sun" aria-hidden="true"><Icon name="sun" /></span>
+            <span className="theme-icon-moon" aria-hidden="true"><Icon name="moon" /></span>
+          </button>
         )}
         {onOpenNotifications && (
           <button type="button" className="bell-btn" onClick={onOpenNotifications} aria-label={unreadNotifications ? `Notification center, ${unreadNotifications} unread` : 'Notification center'}>
@@ -171,12 +194,14 @@ export default function TopBar({
         )}
         <div className="sync-pill" id="context-pill">
           {isOperatingAsSubagent
-            ? <><span className="portal-dot" />Operating as Sub-agent</>
+            ? 'Operating as Sub-agent'
             : currentRole === 'agent'
-              ? <><span className="sync-dot pulse" />All channels synced · 2m ago</>
+              ? 'Channels synced · 2m ago'
               : currentRole === 'field'
-                ? <><span className="sync-dot pulse" />Jobs synced with the office</>
-                : <><span className="portal-dot" />{currentRole === 'owner' ? 'Read-only owner portal' : 'Guest view'}</>}
+                ? 'Synced with office'
+                : currentRole === 'owner'
+                  ? 'Owner portal'
+                  : 'Guest view'}
         </div>
         {isOperatingAsSubagent && returnToOwnerPortal && (
           <button

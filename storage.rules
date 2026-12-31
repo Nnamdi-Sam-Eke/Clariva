@@ -5,6 +5,10 @@ service firebase.storage {
       return request.auth != null;
     }
 
+    function verified() {
+      return signedIn() && request.auth.token.email_verified == true;
+    }
+
     function userProfile() {
       return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data;
     }
@@ -18,22 +22,22 @@ service firebase.storage {
     }
 
     match /users/{userId}/profile/{imageName} {
-      allow read: if signedIn();
-      allow write: if signedIn() && request.auth.uid == userId &&
+      allow read: if verified();
+      allow write: if verified() && request.auth.uid == userId &&
         request.resource.size < 5 * 1024 * 1024 &&
         request.resource.contentType.matches('image/(jpeg|png|webp)');
     }
 
     match /users/{userId}/listing-uploads/{imageName} {
-      allow read: if signedIn();
-      allow write: if signedIn() && request.auth.uid == userId &&
+      allow read: if verified();
+      allow write: if verified() && request.auth.uid == userId &&
         request.resource.size < 10 * 1024 * 1024 &&
         request.resource.contentType.matches('image/(jpeg|png|webp)');
     }
 
     match /listings/{listingId}/photos/{imageName} {
-      allow read: if signedIn();
-      allow write: if signedIn() && canManageListing(listingId) &&
+      allow read: if verified();
+      allow write: if verified() && canManageListing(listingId) &&
         request.resource.size < 10 * 1024 * 1024 &&
         request.resource.contentType.matches('image/(jpeg|png|webp)');
     }
