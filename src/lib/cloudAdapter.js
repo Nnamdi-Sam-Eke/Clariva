@@ -1,5 +1,5 @@
 import {
-  collection as collectionRef, doc, onSnapshot, query, where, writeBatch,
+  collection as collectionRef, doc, onSnapshot, query, setDoc, where, writeBatch,
 } from 'firebase/firestore';
 import { db } from './firebase';
 
@@ -20,6 +20,22 @@ export function createFirestoreAdapter(firestore = db) {
         (snapshot) => onDocs(snapshot.docs.map((entry) => ({ id: entry.id, data: entry.data() }))),
         onError,
       );
+    },
+
+    subscribeDoc(name, id, onData, onError) {
+      if (!id) {
+        queueMicrotask(() => onData && onData(null));
+        return () => {};
+      }
+      return onSnapshot(
+        doc(firestore, name, id),
+        (snapshot) => onData(snapshot.exists() ? snapshot.data() : null),
+        onError,
+      );
+    },
+
+    async mergeDoc(name, id, data) {
+      await setDoc(doc(firestore, name, id), data, { merge: true });
     },
 
     async commit(name, { set = [], remove = [] }) {

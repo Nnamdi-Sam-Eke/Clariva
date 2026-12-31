@@ -144,11 +144,7 @@ export const NAV_CONFIG = {
     ] },
     { label: 'Manage', items: [
       { view: 'listing-import', icon: 'layers', text: 'Import listings' },
-      { view: 'stub', icon: 'tag', text: 'Pricing' },
-      { view: 'stub', icon: 'dollar', text: 'Financials' },
     ] },
-    { label: 'Insights', items: [{ view: 'stub', icon: 'chart', text: 'Reports' }] },
-    { label: 'Automate', items: [{ view: 'stub', icon: 'zap', text: 'Automations' }] },
     { label: 'System', items: [
       { view: 'notif-settings', icon: 'gear', text: 'Notifications' },
       { view: 'agent-settings', icon: 'gear', text: 'Settings' },

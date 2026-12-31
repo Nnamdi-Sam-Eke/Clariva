@@ -157,3 +157,73 @@ export function useSyncedCollection(key, initialValue, validate, cloud = {}) {
   const remote = useRemoteCollection({ ...cloud, validate });
   return cloud.enabled ? remote : [local[0], local[1], local[2], true];
 }
+
+/**
+ * Syncs a single field inside `userSettings/{uid}` when signed in, and falls back to plain localStorage
+ * in the offline demo. Keeps per-user maps (`agentSettings`, `notifPrefsMap`, `guideMap`) out of
+ * browser storage when authenticated.
+ */
+export function useSyncedUserSetting(localKey, initialValue, validate, {
+  enabled, adapter, uid, field,
+} = {}) {
+  const local = usePersistentState(localKey, initialValue, validate);
+  const [remoteState, setRemoteState] = useState({ value: initialValue, error: '', ready: !enabled });
+  const valueRef = useRef(initialValue);
+  const active = Boolean(enabled && adapter && uid && field);
+  const validateRef = useRef(validate);
+  const initialRef = useRef(initialValue);
+  validateRef.current = validate;
+  initialRef.current = initialValue;
+
+  useEffect(() => {
+    if (!active) {
+      valueRef.current = initialRef.current;
+      setRemoteState({ value: initialRef.current, error: '', ready: true });
+      return undefined;
+    }
+    setRemoteState({ value: initialRef.current, error: '', ready: false });
+    const unsub = adapter.subscribeDoc
+      ? adapter.subscribeDoc('userSettings', uid, (data) => {
+        const next = data && data[field] !== undefined && validateRef.current(data[field])
+          ? data[field]
+          : initialRef.current;
+        valueRef.current = next;
+        setRemoteState({ value: next, error: '', ready: true });
+      }, (error) => {
+        console.error(`Unable to read userSettings.${field}.`, error);
+        setRemoteState((current) => ({ ...current, ready: true, error: 'Your settings could not be loaded.' }));
+      })
+      : adapter.subscribe('userSettings', [['uid', '==', uid]], (docs) => {
+        const doc = docs.find((entry) => entry.id === uid) || docs[0];
+        const next = doc?.data && doc.data[field] !== undefined && validateRef.current(doc.data[field])
+          ? doc.data[field]
+          : initialRef.current;
+        valueRef.current = next;
+        setRemoteState({ value: next, error: '', ready: true });
+      }, (error) => {
+        console.error(`Unable to read userSettings.${field}.`, error);
+        setRemoteState((current) => ({ ...current, ready: true, error: 'Your settings could not be loaded.' }));
+      });
+    return () => unsub && unsub();
+  }, [active, adapter, field, uid]);
+
+  const setRemoteValue = useCallback((update) => {
+    if (!active) return;
+    const previous = valueRef.current;
+    const next = typeof update === 'function' ? update(previous) : update;
+    if (sameRecord(previous, next)) return;
+    valueRef.current = next;
+    setRemoteState((current) => ({ ...current, value: next, error: '' }));
+    const write = adapter.mergeDoc
+      ? adapter.mergeDoc('userSettings', uid, stripUndefined({ uid, [field]: next, updatedAt: new Date().toISOString() }))
+      : adapter.commit('userSettings', { set: [{ id: uid, data: stripUndefined({ uid, [field]: next, updatedAt: new Date().toISOString() }) }] });
+    Promise.resolve(write).catch((error) => {
+      console.error(`Unable to save userSettings.${field}.`, error);
+      valueRef.current = previous;
+      setRemoteState((current) => ({ ...current, value: previous, error: 'Your settings could not be saved.' }));
+    });
+  }, [active, adapter, field, uid]);
+
+  return active ? [remoteState.value, setRemoteValue, remoteState.error, remoteState.ready] : [local[0], local[1], local[2], true];
+}
+

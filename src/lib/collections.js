@@ -57,4 +57,11 @@ export const COLLECTIONS = {
   maintenanceBlocks: 'maintenanceBlocks',
   subagents: 'subagents',
   publicProfiles: 'publicProfiles',
+  notifications: 'notifications',
+  clientNotifications: 'clientNotifications',
+  reviews: 'reviews',
+  reviewResponses: 'reviewResponses',
+  agentReviews: 'agentReviews',
+  auditHistory: 'auditHistory',
+  userSettings: 'userSettings',
 };

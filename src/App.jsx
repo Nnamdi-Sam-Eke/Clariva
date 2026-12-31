@@ -127,9 +127,10 @@ import {
   requestAgentManagementCloud,
   cancelAgentLinkCloud,
   respondToAgentLinkCloud,
+  deleteMyAccountCloud,
 } from './lib/firestoreApi';
 import { createFirestoreAdapter } from './lib/cloudAdapter';
-import { useSyncedCollection } from './state/cloudStore';
+import { useSyncedCollection, useSyncedUserSetting } from './state/cloudStore';
 import { useServerCalendars } from './state/serverCalendars';
 
 // One shared connection to Firestore for every synced store.
@@ -651,11 +652,13 @@ function App() {
     {},
     isProfileRecordMap,
   );
-  const [notices, setNotices, noticesStorageError] = usePersistentState('clariva.notices.v1', NOTICES, isNoticeArray);
-  // Owner-agent links and date holds. Signed in they live in Firestore, and each person reads only their own.
+  // Owner-agent links, date holds and notices. Signed in they live in Firestore, and each person reads only their own.
   const partyScopes = currentRole === 'owner'
     ? [[['ownerId', '==', cloudProfileId]]]
     : currentRole === 'agent' ? [[['agentId', '==', cloudProfileId]]] : [];
+  const [notices, setNotices, noticesStorageError] = useSyncedCollection('clariva.notices.v1', NOTICES, isNoticeArray, {
+    enabled: cloudWorkspaceEnabled, adapter: cloudAdapter, collection: 'notices', scopes: partyScopes,
+  });
   const [agentLinks, setAgentLinks, agentLinksStorageError] = useSyncedCollection(AGENT_LINKS_KEY, [], isLinkArray, {
     enabled: cloudWorkspaceEnabled, adapter: cloudAdapter, collection: 'agentLinks', scopes: partyScopes,
   });
@@ -688,22 +691,50 @@ function App() {
     });
     return () => { active = false; };
   }, [directoryEnabled]);
-  const [clientNotifications, setClientNotifications, clientNotificationsStorageError] = usePersistentState(
+  const isClientNotificationArray = (value) => isRecordArray(value) && value.every((notification) => (
+    typeof notification.id === 'string'
+    && typeof notification.guest === 'string'
+    && typeof notification.reservationId === 'string'
+    && typeof notification.listingId === 'string'
+    && ['confirmed', 'rejected', 'cancelled', 'date-changed', 'cancellation-rejected', 'date-change-rejected'].includes(notification.status)
+    && typeof notification.message === 'string'
+    && typeof notification.createdAt === 'string'
+    && typeof notification.read === 'boolean'
+  ));
+  const [clientNotifications, setClientNotifications, clientNotificationsStorageError] = useSyncedCollection(
     'clariva.client-notifications.v1',
     [],
-    (value) => isRecordArray(value) && value.every((notification) => (
-      typeof notification.id === 'string'
-      && typeof notification.guest === 'string'
-      && typeof notification.reservationId === 'string'
-      && typeof notification.listingId === 'string'
-      && ['confirmed', 'rejected', 'cancelled', 'date-changed', 'cancellation-rejected', 'date-change-rejected'].includes(notification.status)
-      && typeof notification.message === 'string'
-      && typeof notification.createdAt === 'string'
-      && typeof notification.read === 'boolean'
-    )),
+    isClientNotificationArray,
+    {
+      enabled: cloudWorkspaceEnabled,
+      adapter: cloudAdapter,
+      collection: 'clientNotifications',
+      scopes: currentRole === 'client' ? [[['guest', '==', cloudProfileId]]] : [],
+    },
   );
-  const [reviews, setReviews, reviewsStorageError] = usePersistentState('clariva.reviews.v1', [], isReviewArray);
-  const [reviewResponses, setReviewResponses, reviewResponsesStorageError] = usePersistentState('clariva.review-responses.v1', [], isReviewResponseArray);
+  const reviewListingIds = useMemo(() => {
+    if (!cloudWorkspaceEnabled) return [];
+    if (currentRole === 'owner') return listings.filter((listing) => listing.ownerId === cloudProfileId).map((listing) => listing.id).slice(0, 30);
+    if (currentRole === 'agent') return listings.filter((listing) => listing.agentId === cloudProfileId).map((listing) => listing.id).slice(0, 30);
+    if (currentRole === 'client') return listings.filter((listing) => listing.published !== false).map((listing) => listing.id).slice(0, 30);
+    return [];
+  }, [cloudProfileId, cloudWorkspaceEnabled, currentRole, listings]);
+  const reviewScopes = useMemo(() => {
+    if (!cloudWorkspaceEnabled) return [];
+    const scopes = [];
+    if (reviewListingIds.length > 0) scopes.push([['listing', 'in', reviewListingIds]]);
+    if (currentRole === 'client' && cloudProfileId) scopes.push([['guest', '==', cloudProfileId]]);
+    return scopes;
+  }, [cloudProfileId, cloudWorkspaceEnabled, currentRole, reviewListingIds]);
+  const [reviews, setReviews, reviewsStorageError] = useSyncedCollection('clariva.reviews.v1', [], isReviewArray, {
+    enabled: cloudWorkspaceEnabled, adapter: cloudAdapter, collection: 'reviews', scopes: reviewScopes,
+  });
+  const [reviewResponses, setReviewResponses, reviewResponsesStorageError] = useSyncedCollection('clariva.review-responses.v1', [], isReviewResponseArray, {
+    enabled: cloudWorkspaceEnabled,
+    adapter: cloudAdapter,
+    collection: 'reviewResponses',
+    scopes: reviewListingIds.length > 0 ? [[['listingId', 'in', reviewListingIds]]] : [],
+  });
   const [localMaintenanceBlocks, setLocalMaintenanceBlocks, localMaintenanceStorageError] = usePersistentState('clariva.maintenance-blocks.v1', MAINTENANCE_BLOCKS_SEED, isMaintenanceBlockArray);
   const [inviteToken, setInviteToken] = useState(() => new URLSearchParams(window.location.search).get('invite'));
   // Partner offers: an owner and agent read their own, and guests read the live ones so they can browse partner listings.
@@ -715,10 +746,37 @@ function App() {
       : currentRole === 'agent' ? [[['agentId', '==', cloudProfileId]]]
         : currentRole === 'client' ? [[['status', '==', 'active']]] : [],
   });
-  const [notifications, setNotifications] = usePersistentState('clariva.notifications.v1', [], isNotificationArray);
-  const [notifPrefsMap, setNotifPrefsMap] = usePersistentState('clariva.notif-prefs.v2', {}, isPrefsMap);
-  const [agentReviews, setAgentReviews] = usePersistentState('clariva.agent-reviews.v1', [], isAgentReviewArray);
-  const [agentSettings, setAgentSettings] = usePersistentState('clariva.agent-settings.v1', {}, isSettingsMap);
+  const [notifications, setNotifications] = useSyncedCollection('clariva.notifications.v1', [], isNotificationArray, {
+    enabled: cloudWorkspaceEnabled,
+    adapter: cloudAdapter,
+    collection: 'notifications',
+    scopes: cloudProfileId ? [[['recipientRole', '==', currentRole], ['recipientId', '==', cloudProfileId]]] : [],
+  });
+  const [notifPrefsMap, setNotifPrefsMap] = useSyncedUserSetting('clariva.notif-prefs.v2', {}, isPrefsMap, {
+    enabled: cloudWorkspaceEnabled, adapter: cloudAdapter, uid: authSession?.user?.uid, field: 'notifPrefsMap',
+  });
+  const directoryAgentIds = useMemo(
+    () => (cloudWorkspaceEnabled && (currentRole === 'owner' || currentRole === 'agent')
+      ? [...new Set([...cloudAgents.map((agent) => agent.id), ...(currentRole === 'agent' && cloudProfileId ? [cloudProfileId] : [])])].slice(0, 30)
+      : []),
+    [cloudAgents, cloudProfileId, cloudWorkspaceEnabled, currentRole],
+  );
+  const agentReviewScopes = useMemo(() => {
+    if (!cloudWorkspaceEnabled) return [];
+    if (currentRole === 'owner') {
+      const scopes = [[['ownerId', '==', cloudProfileId]]];
+      if (directoryAgentIds.length > 0) scopes.push([['agentId', 'in', directoryAgentIds]]);
+      return scopes;
+    }
+    if (currentRole === 'agent') return [[['agentId', '==', cloudProfileId]]];
+    return [];
+  }, [cloudProfileId, cloudWorkspaceEnabled, currentRole, directoryAgentIds]);
+  const [agentReviews, setAgentReviews] = useSyncedCollection('clariva.agent-reviews.v1', [], isAgentReviewArray, {
+    enabled: cloudWorkspaceEnabled, adapter: cloudAdapter, collection: 'agentReviews', scopes: agentReviewScopes,
+  });
+  const [agentSettings, setAgentSettings] = useSyncedUserSetting('clariva.agent-settings.v1', {}, isSettingsMap, {
+    enabled: cloudWorkspaceEnabled, adapter: cloudAdapter, uid: authSession?.user?.uid, field: 'agentSettings',
+  });
   // Field-worker invites and team links. Signed in they live in Firestore: an owner or agent reads the ones they
   // made, and a worker reads the links that put them on a team. (The role is part of the query so the rules can verify it.)
   const isPrincipal = currentRole === 'owner' || currentRole === 'agent';
@@ -737,7 +795,9 @@ function App() {
       : currentRole === 'field' ? [[['staffId', '==', cloudProfileId]]] : [],
   });
   // What the "Getting started" guide remembers for each person: hidden or not, pages opened, and the share link being made.
-  const [guideMap, setGuideMap] = usePersistentState('clariva.guide.v1', {}, isGuideMap);
+  const [guideMap, setGuideMap] = useSyncedUserSetting('clariva.guide.v1', {}, isGuideMap, {
+    enabled: cloudWorkspaceEnabled, adapter: cloudAdapter, uid: authSession?.user?.uid, field: 'guideMap',
+  });
   const guideStateKey = guideKey(
     currentRole,
     currentRole === 'owner' ? currentOwner : currentRole === 'agent' ? currentAgent : currentRole === 'client' ? currentGuestClient : currentStaff,
@@ -766,7 +826,16 @@ function App() {
   const maintenanceBlocks = cloudWorkspaceEnabled ? serverCalendars.maintenanceBlocks : localMaintenanceBlocks;
   const setMaintenanceBlocks = cloudWorkspaceEnabled ? serverCalendars.setMaintenanceBlocks : setLocalMaintenanceBlocks;
   const maintenanceStorageError = cloudWorkspaceEnabled ? '' : localMaintenanceStorageError;
-  const [auditHistory, setAuditHistory, auditStorageError] = usePersistentState('clariva.audit-history.v1', [], isAuditArray);
+  const auditScopes = useMemo(() => {
+    if (!cloudWorkspaceEnabled || !cloudProfileId) return [];
+    const scopes = [[['actorRole', '==', currentRole], ['actorId', '==', cloudProfileId]]];
+    if (currentRole === 'owner') scopes.push([['ownerId', '==', cloudProfileId]]);
+    if (currentRole === 'agent') scopes.push([['agentId', '==', cloudProfileId]]);
+    return scopes;
+  }, [cloudProfileId, cloudWorkspaceEnabled, currentRole]);
+  const [auditHistory, setAuditHistory, auditStorageError] = useSyncedCollection('clariva.audit-history.v1', [], isAuditArray, {
+    enabled: cloudWorkspaceEnabled, adapter: cloudAdapter, collection: 'auditHistory', scopes: auditScopes,
+  });
   // Subagents created by owners. Stored as agent-shaped records with isSubagent + linkedOwnerId.
   const [subagents, setSubagents, _subagentsError] = usePersistentState(
     'clariva.subagents.v1',
@@ -933,13 +1002,22 @@ function App() {
 
   const recordAudit = (entry) => {
     const createdAt = new Date().toISOString();
-    setAuditHistory((previous) => [{
+    const listing = entry.listingId ? listingById(entry.listingId) : null;
+    const record = {
       ...entry,
       id: `audit-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       actorRole: currentRole,
-      actorId: currentRole === 'owner' ? currentOwner : currentRole === 'agent' ? currentAgent : currentGuestClient,
+      actorId: currentRole === 'owner' ? currentOwner : currentRole === 'agent' ? currentAgent : currentRole === 'field' ? currentStaff : currentGuestClient,
+      ...(listing?.ownerId ? { ownerId: listing.ownerId } : {}),
+      ...(listing?.agentId ? { agentId: listing.agentId } : {}),
       createdAt,
-    }, ...previous].slice(0, 1000));
+    };
+    if (cloudWorkspaceEnabled) {
+      cloudAdapter.commit('auditHistory', { set: [{ id: record.id, data: (({ id, ...rest }) => rest)(record) }] })
+        .catch((error) => console.error('Audit record could not be saved.', error));
+      return;
+    }
+    setAuditHistory((previous) => [record, ...previous].slice(0, 1000));
   };
 
   const profileForPerson = useCallback((role, id, person = {}) => {
@@ -2025,19 +2103,26 @@ function App() {
       const listing = listingById(updated.listing);
       const action = decision === 'confirmed' ? 'accepted' : 'rejected';
       const message = `Your booking request for ${listing?.name || 'the listing'} (${fmtDate(updated.in)} to ${fmtDate(updated.out)}) was ${action}.`;
-      setClientNotifications((previous) => [
-        ...previous.filter((notification) => notification.id !== `reservation-${updated.id}-${decision}`),
-        {
-          id: `reservation-${updated.id}-${decision}`,
-          guest: updated.guest,
-          reservationId: updated.id,
-          listingId: updated.listing,
-          status: decision,
-          message,
-          createdAt: updated.updatedAt,
-          read: false,
-        },
-      ]);
+      const guestNotification = {
+        id: `reservation-${updated.id}-${decision}`,
+        guest: updated.guest,
+        reservationId: updated.id,
+        listingId: updated.listing,
+        status: decision,
+        message,
+        createdAt: updated.updatedAt,
+        read: false,
+      };
+      if (cloudWorkspaceEnabled) {
+        const { id: notifId, ...notifData } = guestNotification;
+        cloudAdapter.commit('clientNotifications', { set: [{ id: notifId, data: notifData }] })
+          .catch((error) => console.error('Guest notification could not be saved.', error));
+      } else {
+        setClientNotifications((previous) => [
+          ...previous.filter((notification) => notification.id !== guestNotification.id),
+          guestNotification,
+        ]);
+      }
       recordAudit({
         entityType: 'reservation',
         entityId: updated.id,
@@ -2181,23 +2266,30 @@ function App() {
       ? decision === 'approved' ? 'cancelled' : 'not approved'
       : decision === 'approved' ? 'changed' : 'not approved';
     const id = `client-action-${reservationId}-${action.requestedAt}`;
-    setClientNotifications((previous) => [
-      ...previous.filter((notification) => notification.id !== id),
-      {
-        id,
-        guest: reservation.guest,
-        reservationId,
-        listingId: reservation.listing,
-        status: action.type === 'cancellation'
-          ? decision === 'approved' ? 'cancelled' : 'cancellation-rejected'
-          : decision === 'approved' ? 'date-changed' : 'date-change-rejected',
-        message: action.type === 'cancellation'
-          ? `Your cancellation request for ${listing?.name || 'the listing'} (${dates}) was ${result}.`
-          : `Your date change request for ${listing?.name || 'the listing'} (${dates}) was ${result}.`,
-        createdAt: now,
-        read: false,
-      },
-    ]);
+    const clientActionNotification = {
+      id,
+      guest: reservation.guest,
+      reservationId,
+      listingId: reservation.listing,
+      status: action.type === 'cancellation'
+        ? decision === 'approved' ? 'cancelled' : 'cancellation-rejected'
+        : decision === 'approved' ? 'date-changed' : 'date-change-rejected',
+      message: action.type === 'cancellation'
+        ? `Your cancellation request for ${listing?.name || 'the listing'} (${dates}) was ${result}.`
+        : `Your date change request for ${listing?.name || 'the listing'} (${dates}) was ${result}.`,
+      createdAt: now,
+      read: false,
+    };
+    if (cloudWorkspaceEnabled) {
+      const { id: notifId, ...notifData } = clientActionNotification;
+      cloudAdapter.commit('clientNotifications', { set: [{ id: notifId, data: notifData }] })
+        .catch((error) => console.error('Guest notification could not be saved.', error));
+    } else {
+      setClientNotifications((previous) => [
+        ...previous.filter((notification) => notification.id !== id),
+        clientActionNotification,
+      ]);
+    }
     recordAudit({
       entityType: 'reservation',
       entityId: reservationId,
@@ -2740,25 +2832,36 @@ function App() {
     }
 
     const createdAt = new Date().toISOString();
-    setNotices((prev) => [
-      ...prev,
-      {
-        id: nextNoticeId(),
-        ownerId: currentOwner,
-        agentId: target,
-        date: createdAt.slice(0, 10),
-        createdAt,
-        text,
-        requestType,
-        listingId,
-        fromRole: 'owner',
-        kind: 'note',
-        status: 'open',
-        readByAgent: false,
-        urgent,
-        replies: [],
-      },
-    ]);
+    const baseNotice = {
+      ownerId: currentOwner,
+      date: createdAt.slice(0, 10),
+      createdAt,
+      text,
+      requestType,
+      listingId,
+      fromRole: 'owner',
+      kind: 'note',
+      status: 'open',
+      readByAgent: false,
+      urgent,
+      replies: [],
+    };
+    if (cloudWorkspaceEnabled && target === 'all') {
+      const connected = connectedAgentIds(currentOwner, { links: agentLinks, listings });
+      if (connected.length === 0) {
+        setStatusMessage('Connect with an agent before sending a notice to everyone.');
+        return false;
+      }
+      setNotices((prev) => [
+        ...prev,
+        ...connected.map((agentId) => ({ ...baseNotice, id: nextNoticeId(), agentId })),
+      ]);
+    } else {
+      setNotices((prev) => [
+        ...prev,
+        { ...baseNotice, id: nextNoticeId(), agentId: target },
+      ]);
+    }
 
     setStatusMessage(target === 'all' ? 'Notice sent to all agents.' : 'Notice sent to your agent.');
     return true;
@@ -3782,6 +3885,15 @@ function App() {
   };
   // The person who caused an event is never told about it; pass actor = null to tell everyone.
   const notify = (draft, actor = me) => {
+    if (cloudWorkspaceEnabled) {
+      const { created } = addNotifications(notifications, draft, { actor, prefsOf });
+      if (created.length > 0) {
+        cloudAdapter.commit('notifications', {
+          set: created.map(({ id, ...data }) => ({ id, data })),
+        }).catch((error) => console.error('Notification could not be saved.', error));
+      }
+      return;
+    }
     setNotifications((previous) => addNotifications(previous, draft, { actor, prefsOf }).list);
   };
   const openNotification = (item) => {
@@ -4190,6 +4302,16 @@ function App() {
     noticeTarget, setNoticeTarget,
     invites, fieldLinks, createFieldInvite, revokeFieldInvite, removeFieldLink,
     mePerson, saveProfile, leaveFieldTeam, saveListingDefaults: saveAgentListingDefaults,
+    deleteMyAccount: async () => {
+      if (cloudWorkspaceEnabled) {
+        await deleteMyAccountCloud();
+        await signOut();
+        setAuthSession(false);
+        return '';
+      }
+      return 'Account deletion is only available for signed-in accounts. In the offline demo, clear your browser storage to reset local data.';
+    },
+    isCloudAccount: cloudWorkspaceEnabled,
     partnerOffers, partnerListings, requestPartnership, answerPartnership, savePartnerMarkup, changePartnership,
     notifications, me, openNotification, markAllNotificationsRead, clearReadNotifications, myNotifPrefs, setMyNotifPref,
     agentReviews, saveOwnerAgentReview, deleteOwnerAgentReview, replyToAgentReview,

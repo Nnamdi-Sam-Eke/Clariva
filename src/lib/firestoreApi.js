@@ -720,3 +720,6 @@ export const requestPartnershipCloud = (listingId) => callLinkFunction('requestP
 export const answerPartnershipCloud = ({ offerId, approve, maxMarkup }) => callLinkFunction('answerPartnership', { offerId, approve, maxMarkup });
 export const setPartnerMarkupCloud = ({ offerId, percent }) => callLinkFunction('setPartnerMarkup', { offerId, percent });
 export const changePartnershipCloud = ({ offerId, action }) => callLinkFunction('changePartnership', { offerId, action });
+
+// ——— Account deletion (handled server-side by Cloud Function) ———
+export const deleteMyAccountCloud = () => callLinkFunction('deleteMyAccount', {});

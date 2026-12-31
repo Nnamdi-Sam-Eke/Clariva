@@ -43,12 +43,51 @@ export function createMemoryAdapter() {
       queueMicrotask(() => { if (listeners.has(listener)) onDocs(snapshot(listener)); });
       return () => listeners.delete(listener);
     },
+    subscribeDoc(name, id, onData) {
+      const listener = {
+        name, id, onData, isDoc: true,
+      };
+      listeners.add(listener);
+      const readDoc = () => {
+        const found = table(name).get(id);
+        return found ? JSON.parse(JSON.stringify(found)) : null;
+      };
+      queueMicrotask(() => { if (listeners.has(listener)) onData(readDoc()); });
+      return () => listeners.delete(listener);
+    },
+    async mergeDoc(name, id, data) {
+      if (failures.length) throw failures.shift();
+      const rows = table(name);
+      const prev = rows.get(id) || {};
+      rows.set(id, { ...prev, ...JSON.parse(JSON.stringify(data)) });
+      listeners.forEach((listener) => queueMicrotask(() => {
+        if (!listeners.has(listener)) return;
+        if (listener.isDoc) {
+          if (listener.name === name && listener.id === id) {
+            const current = table(name).get(id);
+            listener.onData(current ? JSON.parse(JSON.stringify(current)) : null);
+          }
+        } else {
+          listener.onDocs(snapshot(listener));
+        }
+      }));
+    },
     async commit(name, { set = [], remove = [] }) {
       if (failures.length) throw failures.shift();
       const rows = table(name);
       set.forEach(({ id, data }) => rows.set(id, JSON.parse(JSON.stringify(data))));
       remove.forEach((id) => rows.delete(id));
-      notify();
+      listeners.forEach((listener) => queueMicrotask(() => {
+        if (!listeners.has(listener)) return;
+        if (listener.isDoc) {
+          if (listener.name === name) {
+            const current = table(name).get(listener.id);
+            listener.onData(current ? JSON.parse(JSON.stringify(current)) : null);
+          }
+        } else {
+          listener.onDocs(snapshot(listener));
+        }
+      }));
     },
     /** Test helper: forget everything, including listeners and queued failures. */
     reset() { collections.clear(); listeners.clear(); failures.length = 0; },

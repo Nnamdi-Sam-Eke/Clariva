@@ -46,9 +46,19 @@ describe('firestore.rules stays narrow', () => {
   });
 
   it('closes collections that only the server or nobody uses', () => {
-    ['notices', 'fieldTasks', 'dayRules', 'maintenanceBlocks'].forEach((name) => {
+    ['fieldTasks', 'dayRules', 'maintenanceBlocks'].forEach((name) => {
       expect(allows(name)).toEqual(['allow read, write: if false;']);
     });
+  });
+
+  it('keeps notices, notifications, audit history and user settings strictly scoped', () => {
+    expect(block('notices')).toMatch(/ownerId == ownerProfileId\(\)/);
+    expect(block('notices')).toMatch(/agentId == agentProfileId\(\)/);
+    expect(block('notices')).toMatch(/agentId != 'all'/);
+    expect(block('notifications')).toMatch(/recipientId == ownProfileId\(\)/);
+    expect(block('clientNotifications')).toMatch(/guest == guestProfileId\(\)/);
+    expect(block('auditHistory')).toMatch(/allow update, delete: if false/);
+    expect(block('userSettings')).toMatch(/allow read, write: if signedIn\(\) && userId == uid\(\)/);
   });
 
   it('lets clients read but never write records that Cloud Functions own', () => {

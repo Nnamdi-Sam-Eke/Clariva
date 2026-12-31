@@ -29,7 +29,7 @@ export default function AgentSettingsView({ context }) {
   const {
     currentAgent, agentProfile = {}, agentSettings = {}, saveAgentProfessionalProfile, saveAgentListingDefaults,
     openProfile, go, listings, reservations, dayRules, agentReviews, setStatusMessage,
-    showSetupGuide,
+    showSetupGuide, deleteMyAccount, isCloudAccount,
   } = context;
   const defaults = agentSettings[currentAgent]?.listingDefaults || {};
 
@@ -51,6 +51,27 @@ export default function AgentSettingsView({ context }) {
     instantBook: Boolean(defaults.instantBook),
   });
   const [defaultsMsg, setDefaultsMsg] = useState({ type: '', text: '' });
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteMsg, setDeleteMsg] = useState({ type: '', text: '' });
+
+  const handleDeleteAccount = async () => {
+    if (!deleteMyAccount) return;
+    setDeleteBusy(true);
+    setDeleteMsg({ type: '', text: '' });
+    try {
+      const error = await deleteMyAccount();
+      if (error) {
+        setDeleteMsg({ type: 'error', text: error });
+        setConfirmDelete(false);
+      }
+    } catch (error) {
+      setDeleteMsg({ type: 'error', text: error.message || 'Your account could not be deleted. Sign in again and try once more.' });
+      setConfirmDelete(false);
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
 
   const setField = (setter) => (key) => (event) => setter((current) => ({ ...current, [key]: event.target.value }));
   const onProfile = setField(setProfile);
@@ -172,6 +193,31 @@ export default function AgentSettingsView({ context }) {
           <h2>Your data</h2>
           <p className="readonly-note">Download the properties you manage, their reservations, date rules and owner reviews as a JSON file. Guest-guide details such as wifi passwords are left out.</p>
           <div><button className="btn btn-ghost" type="button" onClick={exportData}>Download my data</button></div>
+        </section>
+
+        <section className="card settings-card" aria-label="Delete account">
+          <h2>Delete account</h2>
+          <p className="readonly-note">
+            {isCloudAccount
+              ? 'Permanently delete your account, public profile and settings. Open invites and partnerships will be closed; past booking records stay for the other parties involved.'
+              : 'Available when signed in to a real account. In the offline demo, clear your browser storage to reset.'}
+          </p>
+          {confirmDelete ? (
+            <div className="day-controls-buttons">
+              <span className="readonly-note">This cannot be undone. Delete your account now?</span>
+              <button className="btn btn-primary" type="button" disabled={deleteBusy} onClick={handleDeleteAccount}>
+                {deleteBusy ? 'Deleting…' : 'Confirm delete'}
+              </button>
+              <button className="btn btn-ghost" type="button" disabled={deleteBusy} onClick={() => setConfirmDelete(false)}>Cancel</button>
+            </div>
+          ) : (
+            <div>
+              <button className="btn btn-ghost" type="button" disabled={!isCloudAccount} onClick={() => setConfirmDelete(true)}>
+                Delete my account
+              </button>
+            </div>
+          )}
+          <Notice state={deleteMsg} />
         </section>
       </div>
     </div>
