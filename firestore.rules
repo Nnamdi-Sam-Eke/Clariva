@@ -515,7 +515,28 @@ service cloud.firestore {
     }
 
     match /sharedCatalogues/{catalogueId} {
-      allow read, write: if false;
+      // Anyone with the unguessable link may read that single public catalogue snapshot, never list or scrape all links.
+      allow get: if true;
+      allow list: if false;
+      allow create: if verified()
+        && (isOwner() || isAgent() || isSubagent())
+        && request.resource.data.creatorUid == uid()
+        && request.resource.data.creatorRole in ['owner', 'agent']
+        && request.resource.data.profileId is string
+        && request.resource.data.listings is list
+        && request.resource.data.keys().hasOnly([
+          'creatorUid', 'creatorRole', 'profileId', 'title', 'subtitle', 'sharer', 'listings', 'createdAt', 'updatedAt'
+        ]);
+      allow update: if verified()
+        && resource.data.creatorUid == uid()
+        && request.resource.data.creatorUid == uid()
+        && request.resource.data.creatorRole in ['owner', 'agent']
+        && request.resource.data.profileId == resource.data.profileId
+        && request.resource.data.listings is list
+        && request.resource.data.keys().hasOnly([
+          'creatorUid', 'creatorRole', 'profileId', 'title', 'subtitle', 'sharer', 'listings', 'createdAt', 'updatedAt'
+        ]);
+      allow delete: if verified() && resource.data.creatorUid == uid();
     }
   }
 }

@@ -41,7 +41,7 @@ import {
   NEW_LISTING_CURRENCY, NEW_LISTING_RATE, checkAmount, currencyOf, formatMoney, isCurrency, listingCurrency, readCurrency,
 } from './lib/money';
 import { applyImport } from './lib/icalImport';
-import { ensureShare, isShareArray, resolveShare } from './lib/catalogueShare';
+import { buildShareSnapshot, ensureShare, isShareArray, resolveShare } from './lib/catalogueShare';
 import {
   applyOffer, changeStatus, isLive, isOfferArray, partnerSnapshot, readPartnerSettings, requestOffer, respondToOffer, setMarkup,
 } from './lib/partner';
@@ -4485,28 +4485,53 @@ function App() {
     return '';
   };
 
-  // Signed-in workspaces use the cloud link; local/demo workspaces get a link that works on this device.
+  // Signed-in workspaces publish a public snapshot directly to Firestore (works on the free Spark plan);
+  // local/demo workspaces get a link backed by this browser's storage.
   const canShareCatalogue = ['agent', 'owner'].includes(currentRole)
     && (!cloudWorkspaceEnabled || signedInRoleForSave === currentRole);
   const createCatalogueShareLink = async () => {
     if (!canShareCatalogue) {
       throw new Error('Sign in as an owner or agent to share your catalogue.');
     }
-    const markShared = () => setGuideMap((previous) => updateGuideState(previous, guideStateKey, {
-      marks: { ...readGuideState(previous, guideStateKey).marks, sharedCatalogue: true },
-    }));
-    if (cloudWorkspaceEnabled) {
-      const cloudToken = await createSharedCatalogue();
-      markShared();
-      return cloudToken;
-    }
+    const profileId = currentRole === 'owner' ? currentOwner : currentAgent;
+    const sharerProfile = currentRole === 'owner' ? ownerByIdFull(profileId) : agentByIdFull(profileId);
     const result = ensureShare(
       catalogueShares,
-      { creatorRole: currentRole, profileId: currentRole === 'owner' ? currentOwner : currentAgent },
+      { creatorRole: currentRole, profileId },
       listings,
     );
     if (result.error) throw new Error(result.error);
     if (result.shares !== catalogueShares) setCatalogueShares(result.shares);
+
+    const markShared = () => setGuideMap((previous) => updateGuideState(previous, guideStateKey, {
+      marks: { ...readGuideState(previous, guideStateKey).marks, sharedCatalogue: true },
+    }));
+
+    if (cloudWorkspaceEnabled && authSession?.user?.uid) {
+      const snapshot = buildShareSnapshot({
+        creatorUid: authSession.user.uid,
+        creatorRole: currentRole,
+        profileId,
+        listings,
+        sharerProfile,
+      });
+      try {
+        await createSharedCatalogue({ token: result.token, ...snapshot });
+        markShared();
+        return result.token;
+      } catch (cloudError) {
+        console.error('Could not publish shared catalogue snapshot to Firestore.', cloudError);
+        markShared();
+        const code = cloudError?.code || '';
+        const needsRules = code === 'permission-denied' || /insufficient permissions/i.test(cloudError?.message || '');
+        return {
+          token: result.token,
+          warning: needsRules
+            ? 'Link saved for this browser. Publish the updated firestore.rules in Firebase Console so others can open this link on any device.'
+            : 'Link saved for this browser. Cloud publishing failed — check your connection and try again.',
+        };
+      }
+    }
     markShared();
     return result.token;
   };

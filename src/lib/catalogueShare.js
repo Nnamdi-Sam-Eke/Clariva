@@ -99,3 +99,45 @@ export function resolveShare(shares, token, listings, getSharerProfile = null) {
     },
   };
 }
+
+/** Builds a public-only snapshot sized safely below Firestore's 1 MB document limit. */
+export function buildShareSnapshot({
+  creatorUid,
+  creatorRole,
+  profileId,
+  listings,
+  sharerProfile = null,
+  maxPhotoBytes = 650000,
+}) {
+  const role = creatorRole === 'owner' ? 'owner' : 'agent';
+  const scoped = scopeListings({ creatorRole: role, profileId }, listings);
+  const sharer = sanitizeSharer(role, sharerProfile);
+  let remainingBytes = maxPhotoBytes;
+  const safeListings = scoped.map((listing) => {
+    const pub = publicListing(listing);
+    const trimmedPhotos = [];
+    for (const photo of pub.photos.slice(0, 6)) {
+      if (photo.type === 'image' && typeof photo.src === 'string' && photo.src.startsWith('data:')) {
+        if (photo.src.length > remainingBytes) {
+          if (trimmedPhotos.length === 0) continue;
+          break;
+        }
+        remainingBytes -= photo.src.length;
+      }
+      trimmedPhotos.push(photo);
+    }
+    return { ...pub, photos: trimmedPhotos };
+  });
+  const now = new Date().toISOString();
+  return {
+    creatorUid,
+    creatorRole: role,
+    profileId,
+    title: sharerProfile?.name ? `${sharer.name}’s stays` : 'Shared stays',
+    subtitle: 'Browse this property catalogue and save places for later.',
+    sharer,
+    listings: safeListings,
+    createdAt: now,
+    updatedAt: now,
+  };
+}

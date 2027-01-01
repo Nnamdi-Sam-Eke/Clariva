@@ -89,7 +89,15 @@ export async function saveGuestBookmarks(uid, listingIds) {
   });
 }
 
-export async function createSharedCatalogue() {
+export async function createSharedCatalogue(payload = null) {
+  if (payload && typeof payload.token === 'string' && payload.token) {
+    const { token, ...snapshot } = payload;
+    await setDoc(doc(db, 'sharedCatalogues', token), {
+      ...snapshot,
+      updatedAt: new Date().toISOString(),
+    }, { merge: true });
+    return token;
+  }
   const createCatalogue = httpsCallable(functions, 'createSharedCatalogue');
   const response = await createCatalogue();
   if (typeof response.data?.token !== 'string') {
@@ -99,6 +107,28 @@ export async function createSharedCatalogue() {
 }
 
 export async function getSharedCatalogue(token) {
+  if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{10,128}$/.test(token)) {
+    throw new Error('This catalogue link is invalid.');
+  }
+  try {
+    const snap = await getDoc(doc(db, 'sharedCatalogues', token));
+    if (snap.exists()) {
+      const data = snap.data();
+      if (Array.isArray(data?.listings)) {
+        return {
+          title: typeof data.title === 'string' ? data.title : 'Shared stays',
+          subtitle: typeof data.subtitle === 'string'
+            ? data.subtitle
+            : 'Browse this property catalogue and save places for later.',
+          sharer: data.sharer || null,
+          listings: data.listings,
+        };
+      }
+    }
+  } catch (readError) {
+    // Fall through to legacy Cloud Function lookup if available.
+    console.warn('Direct shared catalogue read failed, trying legacy function.', readError);
+  }
   const fetchCatalogue = httpsCallable(functions, 'getSharedCatalogue');
   const response = await fetchCatalogue({ token });
   if (!Array.isArray(response.data?.listings)) {

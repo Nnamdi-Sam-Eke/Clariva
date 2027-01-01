@@ -2533,12 +2533,28 @@ body[data-role="field"] .field-view { max-width: 1080px; }
 .catalogue-share-link { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; width: min(440px, 100%); }
 .catalogue-share-link label { flex: 1 1 220px; min-width: 0; }
 .catalogue-share-link input { width: 100%; }
+.catalogue-share-status {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--success, #166534);
+}
+.catalogue-share-error {
+  max-width: min(440px, 100%);
+  padding: 8px 11px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--danger, #991b1b);
+  background: color-mix(in srgb, var(--danger, #dc2626) 9%, transparent);
+  border: 1px solid color-mix(in srgb, var(--danger, #dc2626) 26%, transparent);
+}
 .owner-listing-actions { display: flex; align-items: flex-start; gap: 10px; }
 
 @media (max-width: 600px) {
   .owner-listing-actions { width: 100%; flex-direction: column; }
   .catalogue-share-control { width: 100%; justify-items: stretch; }
   .catalogue-share-link { justify-content: stretch; }
+  .catalogue-share-error { max-width: 100%; }
 }
 .saved-listing-card > img,
 .saved-listing-placeholder {
