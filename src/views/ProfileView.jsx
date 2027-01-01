@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { formatRate } from '../lib/money';
-import { optimizeImage } from '../lib/images';
+import { MAX_AVATAR_DATA_URL_LENGTH, optimizeImage } from '../lib/images';
 import AgentReviews from '../components/AgentReviews';
 import { summarizeReviews } from '../lib/agentReviews';
 import { readProfessionalFields } from '../lib/agentSettings';
@@ -107,11 +107,15 @@ export default function ProfileView({ context }) {
       setPhotoError('Choose a JPG, PNG, or WebP image.');
       return;
     }
-    if (file.size > 450 * 1024) {
-      setPhotoError('Choose an image smaller than 450 KB.');
+    if (file.size > 5 * 1024 * 1024) {
+      setPhotoError('Choose an image smaller than 5 MB.');
       return;
     }
-    optimizeImage(file, { maxDimension: 800, quality: 0.8 }).then(({ dataUrl }) => {
+    optimizeImage(file, {
+      maxDimension: 256,
+      quality: 0.78,
+      maxDataUrlLength: MAX_AVATAR_DATA_URL_LENGTH,
+    }).then(({ dataUrl }) => {
       setPhotoDraft(dataUrl);
       setPhotoError('');
     }).catch((error) => setPhotoError(error.message));

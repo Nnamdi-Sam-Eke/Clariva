@@ -48,13 +48,17 @@ export async function syncPublicProfile(uid) {
   };
   if (!profileIdFor[account.role] && !['owner', 'agent', 'subagent', 'field', 'client'].includes(account.role)) return;
   const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
+  const rawPhoto = typeof account.photoURL === 'string' ? account.photoURL : '';
+  const safePhoto = /^data:image\/(jpeg|png|webp);base64,/i.test(rawPhoto) && rawPhoto.length <= 65000
+    ? rawPhoto
+    : !/^data:/i.test(rawPhoto) ? text(rawPhoto, 600) : '';
   await setDoc(doc(db, COLLECTIONS.publicProfiles, uid), {
     role: account.role,
     profileId: profileIdFor[account.role] || uid,
     name: text(account.name, 120) || 'Unnamed',
     location: text(account.location, 120),
     bio: text(account.bio, 1000),
-    photoURL: text(account.photoURL, 600),
+    photoURL: safePhoto,
     updatedAt: serverTimestamp(),
   });
 }

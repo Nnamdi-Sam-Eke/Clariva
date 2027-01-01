@@ -69,6 +69,7 @@ export async function signIn({ email, password }) {
       email: cred.user.email,
       name: cred.user.displayName || cred.user.email?.split('@')[0] || 'User',
       role: 'owner',
+      ownerProfileId: cred.user.uid,
       createdAt: new Date().toISOString(),
     });
     profile = await getUserProfile(cred.user.uid);

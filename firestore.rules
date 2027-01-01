@@ -85,6 +85,13 @@ service cloud.firestore {
         && (!('maxGuests' in data) || (data.maxGuests is number && data.maxGuests >= 1 && data.maxGuests <= 100));
     }
 
+    function validPhotoURL(value) {
+      return value is string && (
+        (value.size() <= 600 && !value.matches('^data:.*'))
+        || (value.size() <= 65000 && value.matches('^data:image/(jpeg|png|webp);base64,.*'))
+      );
+    }
+
     function validPublicProfile(data) {
       let expectedProfileId = ownProfileId();
       return data.keys().hasOnly(['role', 'profileId', 'name', 'location', 'bio', 'photoURL', 'updatedAt'])
@@ -93,7 +100,7 @@ service cloud.firestore {
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.location is string && data.location.size() <= 120
         && data.bio is string && data.bio.size() <= 1000
-        && data.photoURL is string && data.photoURL.size() <= 600;
+        && validPhotoURL(data.photoURL);
     }
 
     function validSavedListings(data) {

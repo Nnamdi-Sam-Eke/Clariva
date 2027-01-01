@@ -59,7 +59,14 @@ import {
   acceptInvite, createInvite, isFieldLinkArray, isInviteArray, isStaffArray, listingsForLink, releaseJobs,
 } from './lib/invites';
 import { useWorkspaceData } from './state/workspaceData';
-import { optimizeImage } from './lib/images';
+import {
+  MAX_AVATAR_DATA_URL_LENGTH,
+  MAX_LISTING_PHOTO_DATA_URL_LENGTH,
+  MAX_LISTING_PHOTOS_TOTAL_BYTES,
+  estimateListingPhotosBytes,
+  isSafeImageDataUrl,
+  optimizeImage,
+} from './lib/images';
 import {
   HOME_VIEW, TRACKED_VIEWS, buildGuide, guideKey, isGuideMap, readGuideState, shouldShowGuide, updateGuideState,
 } from './lib/guide';
@@ -99,7 +106,6 @@ import {
   markConversationRead as markFirestoreConversationRead,
   saveGuestBookmarks,
   sendConversationMessage,
-  uploadDataUrl,
   upsertUserProfile,
   watchUserProfile,
   watchConversations,
@@ -377,6 +383,7 @@ function App() {
     }
     setPendingVerification(null);
     setAuthSession(session);
+    enterWorkspaceRoles(session);
   };
 
   useEffect(() => {
@@ -1517,10 +1524,10 @@ function App() {
       try {
         const cloudUpdates = { ...updates };
         if (typeof cloudUpdates.photoURL === 'string' && cloudUpdates.photoURL.startsWith('data:')) {
-          cloudUpdates.photoURL = await uploadDataUrl(
-            `users/${authSession.user.uid}/profile/avatar.jpg`,
-            cloudUpdates.photoURL,
-          );
+          if (!isSafeImageDataUrl(cloudUpdates.photoURL) || cloudUpdates.photoURL.length > MAX_AVATAR_DATA_URL_LENGTH) {
+            setStatusMessage('Profile photo is too large for database storage. Please choose a smaller JPG, PNG, or WebP image.');
+            return false;
+          }
         }
         await upsertUserProfile(authSession.user.uid, cloudUpdates);
         setProfileRecords((previous) => ({
@@ -2738,10 +2745,22 @@ function App() {
   const handleEditPhotoUpload = (evt) => {
     const file = evt.target.files?.[0];
     if (!file) return;
-    optimizeImage(file).then(({ dataUrl }) => {
+    optimizeImage(file, {
+      maxDimension: 800,
+      quality: 0.7,
+      maxDataUrlLength: MAX_LISTING_PHOTO_DATA_URL_LENGTH,
+    }).then(({ dataUrl }) => {
+      const currentPhotos = Array.isArray(editDraft?.photos) ? editDraft.photos : [];
+      if (estimateListingPhotosBytes([...currentPhotos, { type: 'image', src: dataUrl }]) > MAX_LISTING_PHOTOS_TOTAL_BYTES) {
+        setStatusMessage('This listing has reached the database photo size limit. Remove a photo before adding another.');
+        return;
+      }
       setEditDraft((draft) => {
         if (!draft) return draft;
         const nextPhotos = [...draft.photos, { type: 'image', src: dataUrl }];
+        if (estimateListingPhotosBytes(nextPhotos) > MAX_LISTING_PHOTOS_TOTAL_BYTES) {
+          return draft;
+        }
         return { ...draft, photos: nextPhotos };
       });
       setEditGalleryIndex((prev) => prev + 1);
@@ -2836,21 +2855,15 @@ function App() {
     }
 
     if (cloudWorkspaceEnabled) {
-      try {
-        nextDraft = {
-          ...nextDraft,
-          photos: await Promise.all(nextDraft.photos.map(async (photo, index) => {
-            if (photo.type !== 'image' || !photo.src?.startsWith('data:')) return photo;
-            const src = await uploadDataUrl(
-              `users/${authSession.user.uid}/listing-uploads/${nextDraft.id}-${Date.now()}-${index}.jpg`,
-              photo.src,
-            );
-            return { ...photo, src };
-          })),
-        };
-      } catch (error) {
-        console.error('Listing photo upload failed', error);
-        setStatusMessage(`Listing photo upload failed: ${error.message}`);
+      if (estimateListingPhotosBytes(nextDraft.photos) > MAX_LISTING_PHOTOS_TOTAL_BYTES) {
+        setStatusMessage('These listing photos are too large to save in Firestore. Remove a photo and try again.');
+        return;
+      }
+      const hasUnsafePhoto = (nextDraft.photos || []).some((photo) => (
+        photo?.type === 'image' && typeof photo.src === 'string' && photo.src.startsWith('data:') && !isSafeImageDataUrl(photo.src)
+      ));
+      if (hasUnsafePhoto) {
+        setStatusMessage('Only JPG, PNG, and WebP photos can be saved.');
         return;
       }
     }
