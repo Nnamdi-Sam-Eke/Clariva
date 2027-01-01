@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Icon from './Icon';
 import PWAInstallButton from './PWAInstallButton';
 
@@ -37,14 +37,39 @@ export default function TopBar({
   currentAgentRecord = null,
   profileNameOverride = '',
   profilePhotoURL = '',
+  profileEmail = '',
   returnToOwnerPortal = null,
   onOpenProfile,
+  onOpenSettings = null,
+  onSignOut = null,
   unreadNotifications = 0,
   onOpenNotifications,
   theme = 'light',
   onToggleTheme = null,
 }) {
   const [activeResult, setActiveResult] = useState(0);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef(null);
+
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const handlePointerDown = (event) => {
+      if (menuRef.current && !menuRef.current.contains(event.target)) {
+        setMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [menuOpen]);
+
+  const showAccountMenu = Boolean(onSignOut);
   const brandLabel = isOperatingAsSubagent ? 'Sub-agent' : BRAND_TAG[currentRole];
   const resolvedProfileName = currentRole === 'agent'
     ? currentAgentRecord?.name || 'Agent'
@@ -213,7 +238,66 @@ export default function TopBar({
             Return to Owner portal
           </button>
         )}
-        {canOpenProfile ? (
+        {showAccountMenu ? (
+          <div className="avatar-menu-wrap" ref={menuRef}>
+            <button
+              className="avatar avatar-button"
+              id="avatar"
+              type="button"
+              title="Account menu"
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen((open) => !open)}
+            >
+              <span className="sr-only">{`Account menu for ${profileName}`}</span>
+              {profilePhotoURL
+                ? <img src={profilePhotoURL} alt="" />
+                : <span aria-hidden="true">{profileInitials}</span>}
+            </button>
+            {menuOpen && (
+              <div className="avatar-menu" role="menu" aria-label="Account menu">
+                <div className="avatar-menu-head">
+                  <strong className="avatar-menu-name">{profileName}</strong>
+                  {profileEmail && <span className="avatar-menu-email">{profileEmail}</span>}
+                  <span className="avatar-menu-role">{brandLabel}</span>
+                </div>
+                <div className="avatar-menu-divider" />
+                {canOpenProfile && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="avatar-menu-item"
+                    onClick={() => { setMenuOpen(false); onOpenProfile?.(); }}
+                  >
+                    <Icon name="user" />
+                    <span>View profile</span>
+                  </button>
+                )}
+                {onOpenSettings && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="avatar-menu-item"
+                    onClick={() => { setMenuOpen(false); onOpenSettings(); }}
+                  >
+                    <Icon name="gear" />
+                    <span>Settings</span>
+                  </button>
+                )}
+                <div className="avatar-menu-divider" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="avatar-menu-item avatar-menu-item--danger"
+                  onClick={() => { setMenuOpen(false); onSignOut(); }}
+                >
+                  <Icon name="logOut" />
+                  <span>Log out</span>
+                </button>
+              </div>
+            )}
+          </div>
+        ) : canOpenProfile ? (
           <button
             className="avatar avatar-button"
             id="avatar"

@@ -364,15 +364,24 @@ function App() {
     }
   }, [demoMode, taskNotifications]);
 
-  const enterWorkspaceRoles = (session) => {
-    if (session?.profile?.role) {
-      const r = session.profile.role;
-      const role = r === 'subagent' ? 'agent' : r;
-      if (['agent', 'owner', 'client', 'field'].includes(role)) setCurrentRole(role);
-      if (role === 'agent') setCurrentAgent(session.profile.agentProfileId || session.user.uid);
-      if (role === 'owner') setCurrentOwner(session.profile.ownerProfileId || session.user.uid);
-      if (role === 'client') setCurrentGuestClient(session.profile.guestProfileId || session.user.uid);
-      if (role === 'field') setCurrentStaff(session.profile.fieldProfileId || session.user.uid);
+  const prevAuthUidRef = useRef(null);
+  const enterWorkspaceRoles = (session, { redirectHome = false } = {}) => {
+    const r = session?.profile?.role;
+    const role = r === 'subagent' ? 'agent' : r;
+    const validRole = ['agent', 'owner', 'client', 'field'].includes(role) ? role : '';
+    if (validRole) {
+      setCurrentRole(validRole);
+      if (validRole === 'agent') setCurrentAgent(session.profile.agentProfileId || session.user.uid);
+      if (validRole === 'owner') setCurrentOwner(session.profile.ownerProfileId || session.user.uid);
+      if (validRole === 'client') setCurrentGuestClient(session.profile.guestProfileId || session.user.uid);
+      if (validRole === 'field') setCurrentStaff(session.profile.fieldProfileId || session.user.uid);
+    }
+    if (redirectHome) {
+      const targetRole = validRole || currentRole;
+      setActiveView(HOME_VIEW[targetRole] || 'dashboard');
+      setDrawerStack([]);
+      setProfileTarget(null);
+      setEditDraft(null);
     }
   };
   const acceptSession = (session) => {
@@ -382,8 +391,9 @@ function App() {
       return;
     }
     setPendingVerification(null);
+    prevAuthUidRef.current = session?.user?.uid || null;
     setAuthSession(session);
-    enterWorkspaceRoles(session);
+    enterWorkspaceRoles(session, { redirectHome: true });
   };
 
   useEffect(() => {
@@ -400,9 +410,12 @@ function App() {
         return;
       }
       setPendingVerification(null);
+      const nextUid = session?.user?.uid || null;
+      const isFreshSignIn = Boolean(nextUid && prevAuthUidRef.current !== nextUid);
+      prevAuthUidRef.current = nextUid;
       // false = signed out (show login); object = signed in
       setAuthSession(session || false);
-      enterWorkspaceRoles(session);
+      if (session) enterWorkspaceRoles(session, { redirectHome: isFreshSignIn });
     });
     // Never stay stuck on "Connecting…" if Firebase is slow/blocked
     const t = window.setTimeout(() => {
@@ -4703,8 +4716,9 @@ if (activeView === 'client-calendar') return <CalendarView mode="client" listing
         alreadySent={pendingVerification.verificationSent}
         onVerified={(session) => {
           setPendingVerification(null);
+          prevAuthUidRef.current = session?.user?.uid || null;
           setAuthSession(session);
-          enterWorkspaceRoles(session);
+          enterWorkspaceRoles(session, { redirectHome: true });
         }}
         onSignOut={() => { setPendingVerification(null); signOut(); }}
         onContinueDemo={() => {
@@ -4783,6 +4797,7 @@ if (activeView === 'client-calendar') return <CalendarView mode="client" listing
         currentAgentRecord={currentAgentRecord}
         profileNameOverride={topbarAuthProfile?.name || topbarSavedProfile.name}
         profilePhotoURL={topbarAuthProfile?.photoURL || topbarSavedProfile.photoURL}
+        profileEmail={authSession?.user?.email || ''}
         returnToOwnerPortal={returnToOwnerPortal}
         theme={theme}
         onToggleTheme={() => setTheme((current) => (current === 'dark' ? 'light' : 'dark'))}
@@ -4792,6 +4807,17 @@ if (activeView === 'client-calendar') return <CalendarView mode="client" listing
           if (currentRole === 'client') openProfile('client', currentGuestClient, guestById(currentGuestClient) || authSession?.profile);
           if (currentRole === 'field') openProfile('field', currentStaff, currentStaffMember || authSession?.profile);
         }}
+        onOpenSettings={cloudWorkspaceEnabled ? () => go(currentRole === 'agent' ? 'agent-settings' : 'settings') : null}
+        onSignOut={cloudWorkspaceEnabled ? async () => {
+          setDrawerStack([]);
+          setProfileTarget(null);
+          setEditDraft(null);
+          setPendingVerification(null);
+          prevAuthUidRef.current = null;
+          setAuthSession(false);
+          await logoutOneSignal();
+          await signOut();
+        } : null}
       />
 
       <Sidebar
