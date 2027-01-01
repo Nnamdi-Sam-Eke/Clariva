@@ -1,0 +1,514 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function verified() {
+      return signedIn() && request.auth.token.email_verified == true;
+    }
+
+    function uid() {
+      return request.auth.uid;
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(uid())).data;
+    }
+
+    function role() {
+      return userDoc().role;
+    }
+
+    function isAgent() {
+      return verified() && role() == 'agent';
+    }
+
+    function isOwner() {
+      return verified() && role() == 'owner';
+    }
+
+    function isClient() {
+      return verified() && role() == 'client';
+    }
+
+    function isField() {
+      return verified() && role() == 'field';
+    }
+
+    function isSubagent() {
+      return verified() && role() == 'subagent';
+    }
+
+    function agentProfileId() {
+      let val = userDoc().get('agentProfileId', '');
+      return val is string && val.size() > 0 ? val : uid();
+    }
+
+    function ownerProfileId() {
+      let val = userDoc().get('ownerProfileId', '');
+      return val is string && val.size() > 0 ? val : uid();
+    }
+
+    function guestProfileId() {
+      let val = userDoc().get('guestProfileId', '');
+      return val is string && val.size() > 0 ? val : uid();
+    }
+
+    function fieldProfileId() {
+      let val = userDoc().get('fieldProfileId', '');
+      return val is string && val.size() > 0 ? val : uid();
+    }
+
+    function ownProfileId() {
+      return role() == 'owner' ? ownerProfileId()
+        : role() == 'agent' || role() == 'subagent' ? agentProfileId()
+          : role() == 'client' ? guestProfileId()
+            : fieldProfileId();
+    }
+
+    function validDate(value) {
+      return value is string && value.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function maxAmountFor(currency) {
+      return currency == 'NGN' ? 50000000 : 100000;
+    }
+
+    function validListingData(data) {
+      let currency = data.get('currency', 'USD');
+      return (!('currency' in data) || data.currency in ['NGN', 'USD'])
+        && (!('name' in data) || (data.name is string && data.name.size() <= 200))
+        && (!('rate' in data) || (data.rate is number && data.rate > 0 && data.rate <= maxAmountFor(currency)))
+        && (!('cleaningFee' in data) || (data.cleaningFee is number && data.cleaningFee >= 0 && data.cleaningFee <= maxAmountFor(currency)))
+        && (!('maxGuests' in data) || (data.maxGuests is number && data.maxGuests >= 1 && data.maxGuests <= 100));
+    }
+
+    function validPublicProfile(data) {
+      let expectedProfileId = ownProfileId();
+      return data.keys().hasOnly(['role', 'profileId', 'name', 'location', 'bio', 'photoURL', 'updatedAt'])
+        && data.role == role()
+        && data.profileId == expectedProfileId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.location is string && data.location.size() <= 120
+        && data.bio is string && data.bio.size() <= 1000
+        && data.photoURL is string && data.photoURL.size() <= 600;
+    }
+
+    function validSavedListings(data) {
+      return !('savedListingIds' in data)
+        || (role() == 'client' && data.savedListingIds is list && data.savedListingIds.size() <= 500);
+    }
+
+    function ownsListing(listingId) {
+      return get(/databases/$(database)/documents/listings/$(listingId)).data.ownerId == ownerProfileId();
+    }
+
+    function managesListing(listingId) {
+      return get(/databases/$(database)/documents/listings/$(listingId)).data.agentId == agentProfileId();
+    }
+
+    function ownsListingAs(listingId, expectedOwnerId) {
+      return get(/databases/$(database)/documents/listings/$(listingId)).data.ownerId == expectedOwnerId;
+    }
+
+    function validHoldCreate(data) {
+      return data.keys().hasOnly([
+          'listingId', 'ownerId', 'agentId', 'in', 'out', 'note',
+          'status', 'createdAt', 'respondedAt', 'responseNote', 'reservationId',
+        ])
+        && data.keys().hasAll([
+          'listingId', 'ownerId', 'agentId', 'in', 'out', 'note',
+          'status', 'createdAt', 'respondedAt', 'responseNote', 'reservationId',
+        ])
+        && data.listingId is string
+        && data.ownerId is string
+        && data.agentId == agentProfileId()
+        && ownsListingAs(data.listingId, data.ownerId)
+        && managesListing(data.listingId)
+        && validDate(data['in'])
+        && validDate(data['out'])
+        && data['out'] > data['in']
+        && data.note is string && data.note.size() <= 500
+        && data.status == 'pending'
+        && data.respondedAt == null
+        && data.responseNote == ''
+        && data.reservationId == null;
+    }
+
+    function validHoldOwnerUpdate() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return resource.data.status == 'pending'
+        && changed.hasOnly(['status', 'respondedAt', 'responseNote', 'reservationId'])
+        && request.resource.data.status in ['approved', 'declined']
+        && request.resource.data.respondedAt is string
+        && request.resource.data.respondedAt.size() > 0
+        && request.resource.data.responseNote is string
+        && request.resource.data.responseNote.size() <= 500;
+    }
+
+    function validHoldAgentCancel() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return resource.data.status == 'pending'
+        && changed.hasOnly(['status', 'respondedAt'])
+        && request.resource.data.status == 'cancelled'
+        && request.resource.data.respondedAt is string
+        && request.resource.data.respondedAt.size() > 0;
+    }
+
+    function validUserUpdate() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return !changed.hasAny(['role', 'agentProfileId', 'ownerProfileId', 'guestProfileId', 'fieldProfileId', 'linkedOwnerId'])
+        && (!changed.hasAny(['savedListingIds']) || validSavedListings(request.resource.data));
+    }
+
+    function validOwnerOnsiteThreadCreate(data) {
+      return data.ownerUid == uid()
+        && data.ownerId == ownerProfileId()
+        && data.listingId is string
+        && ownsListing(data.listingId)
+        && data.fieldUid is string
+        && data.fieldId is string
+        && data.messages is list;
+    }
+
+    function validOwnerOnsiteThreadUpdate() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return changed.hasOnly(['messages', 'unreadOwner', 'unreadField', 'updatedAt'])
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.fieldUid == resource.data.fieldUid
+        && request.resource.data.fieldId == resource.data.fieldId
+        && request.resource.data.listingId == resource.data.listingId
+        && request.resource.data.messages is list
+        && request.resource.data.messages.size() >= resource.data.messages.size();
+    }
+
+    function validNoticeUpdate() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return changed.hasOnly(['readByAgent', 'status', 'replies', 'updatedAt'])
+        && request.resource.data.get('ownerId', '') == resource.data.get('ownerId', '')
+        && request.resource.data.get('agentId', '') == resource.data.get('agentId', '')
+        && request.resource.data.get('fromRole', '') == resource.data.get('fromRole', '')
+        && request.resource.data.get('text', '') == resource.data.get('text', '')
+        && request.resource.data.get('status', 'open') in ['open', 'seen', 'in_progress', 'done']
+        && (!changed.hasAny(['replies']) || (
+          request.resource.data.replies is list
+          && request.resource.data.replies.size() >= resource.data.get('replies', []).size()
+        ));
+    }
+
+    function unchangedWhenSet(field) {
+      let prev = resource.data.get(field, '');
+      return !(prev is string && prev.size() > 0)
+        || request.resource.data.get(field, '') == prev;
+    }
+
+    function validConversationUpdate() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return changed.hasOnly([
+          'guestUid', 'guestId', 'agentUid', 'agentId',
+          'messages', 'lastMessage', 'unreadAgent', 'unreadGuest', 'updatedAt',
+        ])
+        && unchangedWhenSet('guestUid')
+        && unchangedWhenSet('guestId')
+        && unchangedWhenSet('agentUid')
+        && unchangedWhenSet('agentId')
+        && (!changed.hasAny(['messages']) || (
+          request.resource.data.messages is list
+          && request.resource.data.messages.size() >= resource.data.get('messages', []).size()
+        ));
+    }
+
+    // ——— Accounts (private; holds emails) ———
+    match /users/{userId} {
+      allow read: if signedIn() && userId == uid();
+      allow create: if signedIn() && userId == uid()
+        && request.resource.data.role in ['owner', 'agent', 'client', 'field'];
+      allow update: if verified() && userId == uid() && validUserUpdate();
+      allow delete: if false;
+
+      match /pushTokens/{tokenId} {
+        allow read, delete: if verified() && userId == uid();
+        allow create, update: if verified() && userId == uid();
+      }
+    }
+
+    // ——— Public profiles (safe subset; never contains email) ———
+    match /publicProfiles/{userId} {
+      allow read: if signedIn();
+      allow create, update: if signedIn() && userId == uid() && validPublicProfile(request.resource.data);
+      allow delete: if false;
+    }
+
+    // ——— Private per-user settings synced across devices (Stage 4) ———
+    match /userSettings/{userId} {
+      allow read, write: if verified() && userId == uid();
+    }
+
+    // ——— Listings ———
+    match /listings/{listingId} {
+      allow read: if verified() && (
+        (isOwner() && resource.data.ownerId == ownerProfileId())
+        || ((isAgent() || isSubagent()) && (
+          resource.data.agentId == agentProfileId()
+          || (resource.data.get('partnerOpen', false) == true && resource.data.get('published', false) == true)
+        ))
+        || (isClient() && resource.data.get('published', false) == true)
+      );
+      allow create: if verified() && validListingData(request.resource.data) && (
+        (isOwner() && request.resource.data.ownerId == ownerProfileId())
+        || (isAgent() && request.resource.data.agentId == agentProfileId())
+      );
+      allow update: if verified() && validListingData(request.resource.data) && (
+        (isOwner() && resource.data.ownerId == ownerProfileId()
+          && request.resource.data.ownerId == resource.data.ownerId
+          && unchangedWhenSet('agentId'))
+        || (isAgent() && resource.data.agentId == agentProfileId()
+          && request.resource.data.agentId == resource.data.agentId
+          && unchangedWhenSet('ownerId'))
+      );
+      allow delete: if verified() && (
+        (isOwner() && resource.data.ownerId == ownerProfileId())
+        || (isAgent() && resource.data.agentId == agentProfileId())
+      );
+    }
+
+    // ——— Reservations (mutations handled exclusively by Cloud Functions) ———
+    match /reservations/{reservationId} {
+      allow read: if verified() && (
+        (isOwner() && resource.data.ownerId == ownerProfileId())
+        || ((isAgent() || isSubagent()) && (
+          resource.data.get('agentId', '') == agentProfileId()
+          || resource.data.get('partnerAgentId', '') == agentProfileId()
+        ))
+        || (isClient() && resource.data.guestId == guestProfileId())
+      );
+      allow create, update, delete: if false;
+    }
+
+    // ——— Owner/agent notices (server emits notifications via trigger) ———
+    match /notices/{noticeId} {
+      allow read: if verified() && (
+        (isOwner() && resource.data.ownerId == ownerProfileId())
+        || (isAgent() && resource.data.agentId == agentProfileId() && resource.data.agentId != 'all')
+      );
+      allow create: if verified()
+        && request.resource.data.text is string
+        && request.resource.data.text.size() <= 2000
+        && (
+          (isOwner() && request.resource.data.ownerId == ownerProfileId()
+            && request.resource.data.agentId is string && request.resource.data.agentId != 'all')
+          || (isAgent() && request.resource.data.agentId == agentProfileId() && request.resource.data.agentId != 'all')
+        );
+      allow update: if verified() && validNoticeUpdate() && (
+        (isOwner() && resource.data.ownerId == ownerProfileId())
+        || (isAgent() && resource.data.agentId == agentProfileId() && resource.data.agentId != 'all')
+      );
+      allow delete: if false;
+    }
+
+    // ——— Date hold requests ———
+    match /holdRequests/{holdId} {
+      allow read: if verified() && (
+        (isOwner() && resource.data.ownerId == ownerProfileId())
+        || (isAgent() && resource.data.agentId == agentProfileId())
+      );
+      allow create: if verified() && isAgent() && validHoldCreate(request.resource.data);
+      allow update: if verified() && (
+        (isOwner() && resource.data.ownerId == ownerProfileId() && validHoldOwnerUpdate())
+        || (isAgent() && resource.data.agentId == agentProfileId() && validHoldAgentCancel())
+      );
+      allow delete: if false;
+    }
+
+    // ——— Unified bell notifications (server-created; user may mark read / clear) ———
+    match /notifications/{notificationId} {
+      allow read: if verified()
+        && resource.data.recipientRole == role()
+        && resource.data.recipientId == ownProfileId();
+      allow create: if false;
+      allow update: if verified()
+        && resource.data.recipientRole == role()
+        && resource.data.recipientId == ownProfileId()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
+      allow delete: if verified()
+        && resource.data.recipientRole == role()
+        && resource.data.recipientId == ownProfileId();
+    }
+
+    // ——— Guest booking update feed (server-created & immutable except read flag) ———
+    match /clientNotifications/{notificationId} {
+      allow read: if verified() && isClient() && resource.data.guest == guestProfileId();
+      allow update: if verified() && isClient()
+        && resource.data.guest == guestProfileId()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
+      allow create, delete: if false;
+    }
+
+    // ——— Server-verified stay reviews & host replies (Stage 3) ———
+    match /reviews/{reviewId} {
+      allow read: if verified() && (
+        (isOwner() && resource.data.ownerId == ownerProfileId())
+        || (isAgent() && resource.data.agentId == agentProfileId())
+        || (isClient() && (resource.data.get('published', false) == true || resource.data.guest == guestProfileId()))
+      );
+      allow create: if false;
+      allow update, delete: if false;
+    }
+
+    match /reviewResponses/{responseId} {
+      allow read: if verified() && (
+        (isOwner() && resource.data.ownerId == ownerProfileId())
+        || (isAgent() && resource.data.agentId == agentProfileId())
+        || (isClient() && resource.data.get('published', false) == true)
+      );
+      allow create: if false;
+      allow update, delete: if false;
+    }
+
+    match /agentReviews/{reviewId} {
+      allow read: if verified() && (isOwner() || (isAgent() && resource.data.agentId == agentProfileId()));
+      allow create: if false;
+      allow update, delete: if false;
+    }
+
+    // ——— Immutable audit log (Stage 3; server-written only) ———
+    match /auditHistory/{auditId} {
+      allow read: if verified() && (
+        (resource.data.actorRole == role() && resource.data.actorId == ownProfileId())
+        || (isOwner() && resource.data.ownerId == ownerProfileId())
+        || (isAgent() && resource.data.agentId == agentProfileId())
+      );
+      allow create: if false;
+      allow update, delete: if false;
+    }
+
+    // ——— Owner tasks & task notifications ———
+    match /ownerTasks/{taskId} {
+      allow read: if verified() && (
+        (isOwner() && resource.data.ownerUid == uid() && resource.data.ownerId == ownerProfileId())
+        || (isField() && resource.data.assigneeUid == uid())
+      );
+      allow create: if verified() && isOwner()
+        && request.resource.data.ownerUid == uid()
+        && request.resource.data.ownerId == ownerProfileId();
+      allow update: if verified() && (
+        (isOwner() && resource.data.ownerUid == uid() && resource.data.ownerId == ownerProfileId())
+        || (isField() && resource.data.assigneeUid == uid()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['done', 'status', 'updatedAt']))
+      );
+      allow delete: if verified() && isOwner()
+        && resource.data.ownerUid == uid()
+        && resource.data.ownerId == ownerProfileId();
+    }
+
+    match /taskNotifications/{notificationId} {
+      allow read: if verified() && resource.data.recipientUid == uid();
+      allow create: if verified() && isOwner()
+        && request.resource.data.taskId is string
+        && request.resource.data.recipientUid is string
+        && exists(/databases/$(database)/documents/ownerTasks/$(request.resource.data.taskId))
+        && get(/databases/$(database)/documents/ownerTasks/$(request.resource.data.taskId)).data.ownerUid == uid()
+        && get(/databases/$(database)/documents/ownerTasks/$(request.resource.data.taskId)).data.assigneeUid == request.resource.data.recipientUid;
+      allow update: if verified() && resource.data.recipientUid == uid()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
+      allow delete: if verified() && resource.data.recipientUid == uid();
+    }
+
+    // ——— Owner <-> on-site field worker threads ———
+    match /ownerOnsiteThreads/{threadId} {
+      allow read: if verified() && (
+        (isOwner() && resource.data.ownerUid == uid() && resource.data.ownerId == ownerProfileId())
+        || (isField() && resource.data.fieldUid == uid() && resource.data.fieldId == fieldProfileId())
+      );
+      allow create: if verified() && isOwner() && validOwnerOnsiteThreadCreate(request.resource.data);
+      allow update: if verified() && validOwnerOnsiteThreadUpdate() && (
+        (isOwner() && resource.data.ownerUid == uid() && resource.data.ownerId == ownerProfileId())
+        || (isField() && resource.data.fieldUid == uid() && resource.data.fieldId == fieldProfileId())
+      );
+      allow delete: if false;
+    }
+
+    // ——— Guest <-> agent conversations ———
+    match /conversations/{conversationId} {
+      allow read: if verified() && (
+        ((isAgent() || isSubagent()) && (resource.data.agentUid == uid() || resource.data.agentId == agentProfileId()))
+        || (isClient() && (resource.data.guestUid == uid() || resource.data.guestId == guestProfileId()))
+      );
+      allow create: if verified()
+        && request.resource.data.messages is list
+        && (
+          ((isAgent() || isSubagent()) && request.resource.data.agentUid == uid())
+          || (isClient() && request.resource.data.guestUid == uid())
+        );
+      allow update: if verified() && validConversationUpdate() && (
+        ((isAgent() || isSubagent()) && (resource.data.agentUid == uid() || resource.data.agentId == agentProfileId()))
+        || (isClient() && (resource.data.guestUid == uid() || resource.data.guestId == guestProfileId()))
+      );
+      allow delete: if false;
+    }
+
+    // ——— Sub-agents (scoped strictly to owning owner) ———
+    match /subagents/{subagentId} {
+      allow read, delete: if verified() && isOwner() && resource.data.linkedOwnerId == ownerProfileId();
+      allow create: if verified() && isOwner() && request.resource.data.linkedOwnerId == ownerProfileId();
+      allow update: if verified() && isOwner()
+        && resource.data.linkedOwnerId == ownerProfileId()
+        && request.resource.data.linkedOwnerId == ownerProfileId();
+    }
+
+    // ——— Collections owned exclusively by Cloud Functions (read-only for authorized clients) ———
+    match /agentLinks/{linkId} {
+      allow read: if verified() && (
+        (isOwner() && resource.data.ownerId == ownerProfileId())
+        || (isAgent() && resource.data.agentId == agentProfileId())
+      );
+      allow write: if false;
+    }
+
+    match /invites/{inviteId} {
+      allow read: if verified()
+        && resource.data.inviterRole == role()
+        && resource.data.inviterId == ownProfileId();
+      allow write: if false;
+    }
+
+    match /fieldLinks/{linkId} {
+      allow read: if verified() && (
+        ((isOwner() || isAgent())
+          && resource.data.principalRole == role()
+          && resource.data.principalId == ownProfileId())
+        || (isField() && resource.data.staffId == fieldProfileId())
+      );
+      allow write: if false;
+    }
+
+    match /partnerOffers/{offerId} {
+      allow read: if verified() && (
+        resource.data.status == 'active'
+        || (isOwner() && resource.data.ownerId == ownerProfileId())
+        || (isAgent() && resource.data.agentId == agentProfileId())
+      );
+      allow write: if false;
+    }
+
+    // ——— Server-only / closed collections ———
+    match /fieldTasks/{taskId} {
+      allow read, write: if false;
+    }
+
+    match /dayRules/{ruleId} {
+      allow read, write: if false;
+    }
+
+    match /maintenanceBlocks/{blockId} {
+      allow read, write: if false;
+    }
+
+    match /sharedCatalogues/{catalogueId} {
+      allow read, write: if false;
+    }
+  }
+}

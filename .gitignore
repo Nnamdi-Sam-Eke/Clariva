@@ -43,5 +43,3 @@ pnpm-debug.log*
 .next/
 .nuxt/
 .vercel/
-
-firestore.rules

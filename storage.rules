@@ -15,7 +15,7 @@ service firebase.storage {
 
     function canManageListing(listingId) {
       let listing = firestore.get(/databases/(default)/documents/listings/$(listingId)).data;
-      return (userProfile().role in ['agent', 'subagent'] &&
+      return (userProfile().role == 'agent' &&
           listing.agentId == userProfile().get('agentProfileId', request.auth.uid)) ||
         (userProfile().role == 'owner' &&
           listing.ownerId == userProfile().get('ownerProfileId', request.auth.uid));
