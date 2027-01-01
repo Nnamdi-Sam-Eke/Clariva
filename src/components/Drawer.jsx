@@ -408,47 +408,142 @@ export default function Drawer({
     if (top.type === 'listing-edit' && editDraft) {
       const showOwnerField = currentRole === 'agent';
       const editCurrencyLocked = RESERVATIONS.some((item) => item.listing === editDraft.id);
+      const isEditingExisting = listings.some((l) => l.id === editDraft.id);
       return (
-        <>
-          <div className="drawer-section">{renderEditGallery()}</div>
-          <div className="drawer-section"><label className="drawer-label" htmlFor="edit-name">Building / apartment name</label><input type="text" id="edit-name" className="drawer-input" placeholder="e.g. Villa Lagos" defaultValue={editDraft.name || ''} /></div>
-          <div className="drawer-section"><label className="drawer-label" htmlFor="edit-type">Type</label><input type="text" id="edit-type" className="drawer-input" placeholder="e.g. Apartment · 2bd" defaultValue={editDraft.type || ''} /></div>
-          <div className="drawer-section">
-            <label className="drawer-label" htmlFor="edit-currency">Currency</label>
-            <select id="edit-currency" className="drawer-input" defaultValue={currencyOf(editDraft.currency)} disabled={editCurrencyLocked}>
-              {CURRENCY_CODES.map((code) => <option key={code} value={code}>{CURRENCIES[code].label}</option>)}
-            </select>
-            {editCurrencyLocked && <div className="readonly-note">The currency is locked because this property already has bookings.</div>}
-            <label className="drawer-label" htmlFor="edit-rate">Nightly rate</label><input type="number" id="edit-rate" className="drawer-input" min="1" defaultValue={editDraft.rate || NEW_LISTING_RATE} />
+        <div className="listing-edit-form">
+          <div className="listing-edit-group listing-edit-group--media">
+            {renderEditGallery()}
           </div>
-          <div className="drawer-section">
-            <div className="drawer-label">Booking settings</div>
-            <label className="drawer-label" htmlFor="edit-cleaning-fee">Cleaning fee (optional)</label><input type="number" id="edit-cleaning-fee" className="drawer-input" min="0" defaultValue={editDraft.cleaningFee || 0} />
-            <label className="drawer-label" htmlFor="edit-min-nights">Standard minimum stay (nights)</label><input type="number" id="edit-min-nights" className="drawer-input" min="1" max="90" defaultValue={editDraft.minNights || 1} />
-            <label className="drawer-label" htmlFor="edit-cancellation">Cancellation policy</label>
-            <select id="edit-cancellation" className="drawer-input" defaultValue={editDraft.cancellationPolicy || 'flexible'}>
-              {Object.entries(CANCELLATION_POLICIES).map(([key, item]) => <option value={key} key={key}>{item.label} — {item.summary}</option>)}
-            </select>
-            <label className="day-controls-check" htmlFor="edit-instant-book"><input type="checkbox" id="edit-instant-book" defaultChecked={Boolean(editDraft.instantBook)} /> Instant book — guests are confirmed without waiting for the agent</label>
-            {currentRole === 'owner' && <>
-              <label className="day-controls-check" htmlFor="edit-partner-open"><input type="checkbox" id="edit-partner-open" defaultChecked={Boolean(editDraft.partnerOpen)} /> Open to partner agents — other agents can ask to offer this property</label>
-              <label className="drawer-label" htmlFor="edit-partner-max">Highest markup a partner may add (%)</label><input type="number" id="edit-partner-max" className="drawer-input" min="0" max="100" defaultValue={Number.isInteger(editDraft.partnerMaxMarkup) ? editDraft.partnerMaxMarkup : 20} />
-            </>}
+
+          <section className="listing-edit-group" aria-labelledby="edit-group-basics">
+            <h3 id="edit-group-basics" className="listing-edit-heading">Property details</h3>
+            <div className="drawer-field">
+              <label className="drawer-label" htmlFor="edit-name">Building / apartment name</label>
+              <input type="text" id="edit-name" className="drawer-input" placeholder="e.g. Villa Lagos" defaultValue={editDraft.name || ''} />
+            </div>
+            <div className="drawer-field">
+              <label className="drawer-label" htmlFor="edit-type">Property type</label>
+              <input type="text" id="edit-type" className="drawer-input" placeholder="e.g. Apartment · 2bd" defaultValue={editDraft.type || ''} />
+            </div>
+            {showOwnerField && (
+              <div className="drawer-field">
+                <label className="drawer-label" htmlFor="edit-owner">Owner</label>
+                <input type="text" id="edit-owner" className="drawer-input" placeholder="Owner's name — leave blank if not on Clariva" defaultValue={editDraft.ownerId ? (ownerById(editDraft.ownerId)?.name || '') : (editDraft.ownerName || '')} />
+                <div className="drawer-hint">Matches an existing owner&apos;s name to link their account. Otherwise saved as unlisted and managed directly by you.</div>
+              </div>
+            )}
+          </section>
+
+          <section className="listing-edit-group" aria-labelledby="edit-group-pricing">
+            <h3 id="edit-group-pricing" className="listing-edit-heading">Pricing</h3>
+            <div className="drawer-grid-2">
+              <div className="drawer-field">
+                <label className="drawer-label" htmlFor="edit-currency">Currency</label>
+                <select id="edit-currency" className="drawer-input" defaultValue={currencyOf(editDraft.currency)} disabled={editCurrencyLocked}>
+                  {CURRENCY_CODES.map((code) => <option key={code} value={code}>{CURRENCIES[code].label}</option>)}
+                </select>
+              </div>
+              <div className="drawer-field">
+                <label className="drawer-label" htmlFor="edit-rate">Nightly rate</label>
+                <input type="number" id="edit-rate" className="drawer-input" min="1" defaultValue={editDraft.rate || NEW_LISTING_RATE} />
+              </div>
+            </div>
+            {editCurrencyLocked && <div className="drawer-hint">The currency is locked because this property already has bookings.</div>}
+          </section>
+
+          <section className="listing-edit-group" aria-labelledby="edit-group-booking">
+            <h3 id="edit-group-booking" className="listing-edit-heading">Booking settings</h3>
+            <div className="drawer-grid-2">
+              <div className="drawer-field">
+                <label className="drawer-label" htmlFor="edit-cleaning-fee">Cleaning fee <span className="readonly-note">(optional)</span></label>
+                <input type="number" id="edit-cleaning-fee" className="drawer-input" min="0" defaultValue={editDraft.cleaningFee || 0} />
+              </div>
+              <div className="drawer-field">
+                <label className="drawer-label" htmlFor="edit-min-nights">Standard minimum stay <span className="readonly-note">(nights)</span></label>
+                <input type="number" id="edit-min-nights" className="drawer-input" min="1" max="90" defaultValue={editDraft.minNights || 1} />
+              </div>
+            </div>
+            <div className="drawer-field">
+              <label className="drawer-label" htmlFor="edit-cancellation">Cancellation policy</label>
+              <select id="edit-cancellation" className="drawer-input" defaultValue={editDraft.cancellationPolicy || 'flexible'}>
+                {Object.entries(CANCELLATION_POLICIES).map(([key, item]) => <option value={key} key={key}>{item.label} — {item.summary}</option>)}
+              </select>
+            </div>
+            <label className="drawer-toggle-row" htmlFor="edit-instant-book">
+              <input type="checkbox" id="edit-instant-book" defaultChecked={Boolean(editDraft.instantBook)} />
+              <span className="drawer-toggle-copy">
+                <strong>Instant book</strong>
+                <small>Guests are confirmed immediately without waiting for approval.</small>
+              </span>
+            </label>
+            {currentRole === 'owner' && (
+              <>
+                <label className="drawer-toggle-row" htmlFor="edit-partner-open">
+                  <input type="checkbox" id="edit-partner-open" defaultChecked={Boolean(editDraft.partnerOpen)} />
+                  <span className="drawer-toggle-copy">
+                    <strong>Open to partner agents</strong>
+                    <small>Other agents can ask to offer this property.</small>
+                  </span>
+                </label>
+                <div className="drawer-field">
+                  <label className="drawer-label" htmlFor="edit-partner-max">Highest markup a partner may add (%)</label>
+                  <input type="number" id="edit-partner-max" className="drawer-input" min="0" max="100" defaultValue={Number.isInteger(editDraft.partnerMaxMarkup) ? editDraft.partnerMaxMarkup : 20} />
+                </div>
+              </>
+            )}
+          </section>
+
+          <section className="listing-edit-group" aria-labelledby="edit-group-amenities">
+            <h3 id="edit-group-amenities" className="listing-edit-heading">Features &amp; perks</h3>
+            <div className="drawer-field">
+              <label className="drawer-label" htmlFor="edit-amenities">Amenities <span className="readonly-note">(one per line)</span></label>
+              <textarea id="edit-amenities" className="drawer-input drawer-textarea" rows="4" maxLength="2000" placeholder={'Wi-Fi\nSwimming pool\n24/7 power'} defaultValue={(editDraft.amenities || []).join('\n')} />
+            </div>
+          </section>
+
+          <section className="listing-edit-group" aria-labelledby="edit-group-guide">
+            <div className="listing-edit-head">
+              <h3 id="edit-group-guide" className="listing-edit-heading">Guest guide</h3>
+              <span className="drawer-hint">Shown to confirmed guests near their stay</span>
+            </div>
+            <div className="drawer-grid-2">
+              <div className="drawer-field">
+                <label className="drawer-label" htmlFor="edit-guide-wifi-name">Wi-Fi network</label>
+                <input id="edit-guide-wifi-name" className="drawer-input" maxLength="100" placeholder="Network name" defaultValue={editDraft.guestGuide?.wifiName || ''} />
+              </div>
+              <div className="drawer-field">
+                <label className="drawer-label" htmlFor="edit-guide-wifi-password">Wi-Fi password</label>
+                <input id="edit-guide-wifi-password" className="drawer-input" maxLength="100" placeholder="Password" defaultValue={editDraft.guestGuide?.wifiPassword || ''} />
+              </div>
+            </div>
+            <div className="drawer-field">
+              <label className="drawer-label" htmlFor="edit-guide-checkin">Check-in instructions</label>
+              <textarea id="edit-guide-checkin" className="drawer-input drawer-textarea" rows="2" maxLength="1000" placeholder="Check-in time, key pickup, or gate info" defaultValue={editDraft.guestGuide?.checkIn || ''} />
+            </div>
+            <div className="drawer-field">
+              <label className="drawer-label" htmlFor="edit-guide-checkout">Check-out instructions</label>
+              <textarea id="edit-guide-checkout" className="drawer-input drawer-textarea" rows="2" maxLength="1000" placeholder="Check-out time and key return steps" defaultValue={editDraft.guestGuide?.checkOut || ''} />
+            </div>
+            <div className="drawer-field">
+              <label className="drawer-label" htmlFor="edit-guide-instructions">Arrival and access details</label>
+              <textarea id="edit-guide-instructions" className="drawer-input drawer-textarea" rows="2" maxLength="2000" placeholder="Parking, entrance code, or elevator tips" defaultValue={editDraft.guestGuide?.instructions || ''} />
+            </div>
+            <div className="drawer-field">
+              <label className="drawer-label" htmlFor="edit-guide-rules">House rules</label>
+              <textarea id="edit-guide-rules" className="drawer-input drawer-textarea" rows="2" maxLength="2000" placeholder="Quiet hours, smoking, or visitor rules" defaultValue={editDraft.guestGuide?.houseRules || ''} />
+            </div>
+            <div className="drawer-field">
+              <label className="drawer-label" htmlFor="edit-guide-tips">Local tips</label>
+              <textarea id="edit-guide-tips" className="drawer-input drawer-textarea" rows="2" maxLength="2000" placeholder="Nearby cafes, grocery stores, or transport" defaultValue={editDraft.guestGuide?.localTips || ''} />
+            </div>
+          </section>
+
+          <div className="drawer-edit-footer">
+            <button className="btn btn-primary drawer-edit-submit" type="button" onClick={saveListingEditor}>
+              {isEditingExisting ? 'Save changes' : 'Add listing'}
+            </button>
           </div>
-          {showOwnerField && <div className="drawer-section"><label className="drawer-label" htmlFor="edit-owner">Owner</label><input type="text" id="edit-owner" className="drawer-input" placeholder="Owner's name — leave blank if they don't use Clariva" defaultValue={editDraft.ownerId ? (ownerById(editDraft.ownerId)?.name || '') : (editDraft.ownerName || '')} /><div className="readonly-note" style={{ marginTop: '4px' }}>Matches an existing owner's name → links to their account. Otherwise it's saved as unlisted, and you manage it directly.</div></div>}
-          <div className="drawer-section"><label className="drawer-label" htmlFor="edit-amenities">Features & perks <span className="readonly-note">(one per line)</span></label><textarea id="edit-amenities" className="drawer-input" rows="5" maxLength="2000" placeholder={'Wi-Fi\nSwimming pool\nTable tennis'} defaultValue={(editDraft.amenities || []).join('\n')} /></div>
-          <div className="drawer-section">
-            <div className="drawer-label">Guest guide <span className="readonly-note">(shown to confirmed guests near their stay)</span></div>
-            <label className="drawer-label" htmlFor="edit-guide-checkin">Check-in instructions</label><textarea id="edit-guide-checkin" className="drawer-input" rows="2" maxLength="1000" defaultValue={editDraft.guestGuide?.checkIn || ''} />
-            <label className="drawer-label" htmlFor="edit-guide-checkout">Check-out instructions</label><textarea id="edit-guide-checkout" className="drawer-input" rows="2" maxLength="1000" defaultValue={editDraft.guestGuide?.checkOut || ''} />
-            <label className="drawer-label" htmlFor="edit-guide-wifi-name">Wi-Fi network</label><input id="edit-guide-wifi-name" className="drawer-input" maxLength="100" defaultValue={editDraft.guestGuide?.wifiName || ''} />
-            <label className="drawer-label" htmlFor="edit-guide-wifi-password">Wi-Fi password</label><input id="edit-guide-wifi-password" className="drawer-input" maxLength="100" defaultValue={editDraft.guestGuide?.wifiPassword || ''} />
-            <label className="drawer-label" htmlFor="edit-guide-instructions">Arrival and access details</label><textarea id="edit-guide-instructions" className="drawer-input" rows="3" maxLength="2000" defaultValue={editDraft.guestGuide?.instructions || ''} />
-            <label className="drawer-label" htmlFor="edit-guide-rules">House rules</label><textarea id="edit-guide-rules" className="drawer-input" rows="3" maxLength="2000" defaultValue={editDraft.guestGuide?.houseRules || ''} />
-            <label className="drawer-label" htmlFor="edit-guide-tips">Local tips</label><textarea id="edit-guide-tips" className="drawer-input" rows="3" maxLength="2000" defaultValue={editDraft.guestGuide?.localTips || ''} />
-          </div>
-          <div className="drawer-section"><button className="btn btn-primary" type="button" style={{ width: '100%', justifyContent: 'center' }} onClick={saveListingEditor}>{listings.some((l) => l.id === editDraft.id) ? 'Save changes' : 'Add listing'}</button></div>
-        </>
+        </div>
       );
     }
 
