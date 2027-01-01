@@ -49,7 +49,13 @@ export default function TopBar({
 }) {
   const [activeResult, setActiveResult] = useState(0);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const menuRef = useRef(null);
+  const mobileSearchRef = useRef(null);
+
+  useEffect(() => {
+    if (mobileSearchOpen) mobileSearchRef.current?.focus();
+  }, [mobileSearchOpen]);
 
   useEffect(() => {
     if (!menuOpen) return undefined;
@@ -197,6 +203,15 @@ export default function TopBar({
             </select>
           </>
         )}
+        <button
+          type="button"
+          className="mobile-search-toggle"
+          aria-label={mobileSearchOpen ? 'Close search' : 'Search'}
+          aria-expanded={mobileSearchOpen}
+          onClick={() => setMobileSearchOpen((open) => !open)}
+        >
+          <Icon name="search" />
+        </button>
         <PWAInstallButton compact variant="ghost" />
         {onToggleTheme && (
           <button
@@ -314,6 +329,65 @@ export default function TopBar({
           <div className="avatar" id="avatar">{profileInitials}</div>
         )}
       </div>
+      {mobileSearchOpen && (
+        <div className="mobile-search-overlay" role="search">
+          <div className="mobile-search-bar">
+            <Icon name="search" className="search-icon" />
+            <input
+              ref={mobileSearchRef}
+              type="search"
+              aria-label={SEARCH_LABEL[currentRole]}
+              placeholder={SEARCH_LABEL[currentRole]}
+              value={searchQuery}
+              onChange={(event) => {
+                setActiveResult(0);
+                onSearchQueryChange(event.target.value);
+              }}
+              onFocus={onSearchFocus}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  setMobileSearchOpen(false);
+                  onCloseSearch();
+                  return;
+                }
+                handleSearchKeyDown(event);
+              }}
+            />
+            <button
+              type="button"
+              className="mobile-search-close"
+              aria-label="Close search"
+              onClick={() => {
+                setMobileSearchOpen(false);
+                onCloseSearch();
+              }}
+            >
+              ×
+            </button>
+          </div>
+          {searchQuery.trim().length >= 2 && (
+            <div className="search-results mobile-search-results" role="listbox" aria-label="Search results">
+              {searchResults.length ? searchResults.map((result, index) => (
+                <button
+                  key={`m-${result.type}-${result.id}`}
+                  className={`search-result ${index === activeResult ? 'active' : ''}`}
+                  type="button"
+                  role="option"
+                  aria-selected={index === activeResult}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => {
+                    onSearchSelect(result);
+                    setMobileSearchOpen(false);
+                  }}
+                >
+                  <span>{result.label}</span>
+                  <span className="search-result-detail">{result.detail}</span>
+                </button>
+              )) : <div className="search-empty" role="status">No matching records.</div>}
+            </div>
+          )}
+        </div>
+      )}
     </header>
   );
 }

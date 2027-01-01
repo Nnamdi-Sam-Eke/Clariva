@@ -21,6 +21,7 @@ import {
 import Icon from './components/Icon';
 import Sidebar from './components/Sidebar';
 import TopBar from './components/TopBar';
+import BottomNav from './components/BottomNav';
 const DashboardView = lazy(() => import('./components/DashboardView'));
 const CalendarView = lazy(() => import('./components/CalendarView'));
 import Drawer from './components/Drawer';
@@ -29,8 +30,6 @@ const OwnerViews = lazy(() => import('./views/OwnerViews'));
 const ClientViews = lazy(() => import('./views/ClientViews'));
 const FieldViews = lazy(() => import('./views/FieldViews'));
 import ProfileView from './views/ProfileView';
-const ListingImportView = lazy(() => import('./components/ListingImportView'));
-const NotifSettingsView = lazy(() => import('./components/NotifSettingsView'));
 import SharedCataloguePage from './components/SharedCataloguePage';
 import { createInitialConversations, isConversationArray } from './state/conversations';
 import { isRecordArray, usePersistentState } from './state/persistence';
@@ -501,6 +500,7 @@ function App() {
 
   const [calendarStart, setCalendarStart] = useState(CAL_START);
   const [activeView, setActiveView] = useState('dashboard');
+  const [settingsTab, setSettingsTab] = useState('general');
   const [profileTarget, setProfileTarget] = useState(null);
   const [drawerStack, setDrawerStack] = useState([]);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
@@ -1009,6 +1009,7 @@ function App() {
   }, [statusMessage]);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [noticeTarget, setNoticeTarget] = useState('all');
+  const [dismissedAlertKey, setDismissedAlertKey] = useState('');
 
   const listingById = useCallback((id) => listings.find((listing) => listing.id === id), [listings]);
   const resById = useCallback((id) => reservations.find((reservation) => reservation.id === id), [reservations]);
@@ -1488,7 +1489,13 @@ function App() {
   }, [currentGuestClient, currentRole, listingById, listings, ownerListings, ownerReservations, reservations, searchQuery]);
 
   const go = (view) => {
-    setActiveView(view);
+    if (view === 'notif-settings') {
+      setSettingsTab('notifications');
+      setActiveView(currentRole === 'agent' ? 'agent-settings' : 'settings');
+    } else {
+      if (view === 'settings' || view === 'agent-settings') setSettingsTab('general');
+      setActiveView(view);
+    }
     setDrawerStack([]);
     setIsSidebarOpen(false);
   };
@@ -2724,18 +2731,42 @@ function App() {
     setDrawerStack((stack) => [...stack, { type: 'listing-edit', id: draft.id }]);
   };
 
+  const setEditCoverPhoto = () => {
+    if (!editDraft || editDraft.photos.length < 2) return;
+    const safeIndex = ((editGalleryIndex % editDraft.photos.length) + editDraft.photos.length) % editDraft.photos.length;
+    if (safeIndex === 0) return;
+    setEditDraft((draft) => {
+      if (!draft || draft.photos.length < 2) return draft;
+      const idx = ((safeIndex % draft.photos.length) + draft.photos.length) % draft.photos.length;
+      const chosen = draft.photos[idx];
+      const rest = draft.photos.filter((_, i) => i !== idx);
+      return { ...draft, photos: [chosen, ...rest] };
+    });
+    setEditGalleryIndex(0);
+    setStatusMessage('Cover photo updated.');
+  };
+
   const renderEditGallery = () => {
     if (!editDraft) return null;
-    const photos = editDraft.photos.length ? editDraft.photos : [{ type: 'placeholder', label: 'No photos yet' }];
+    const realPhotos = editDraft.photos || [];
+    const photos = realPhotos.length ? realPhotos : [{ type: 'placeholder', label: 'No photos yet' }];
     const safeIndex = ((editGalleryIndex % photos.length) + photos.length) % photos.length;
     const photo = photos[safeIndex];
+    const usedBytes = estimateListingPhotosBytes(realPhotos);
+    const usedPct = Math.min(100, Math.round((usedBytes / MAX_LISTING_PHOTOS_TOTAL_BYTES) * 100));
+    const meterTone = usedPct >= 92 ? 'is-danger' : usedPct >= 75 ? 'is-warning' : '';
+    const formatKB = (bytes) => `${Math.max(0, Math.round(bytes / 1024))} KB`;
     const slide = photo.type === 'image' ? <img src={photo.src} alt={editDraft.name} className="gallery-img" /> : <div className="gallery-placeholder" style={{ background: `linear-gradient(135deg, ${PHOTO_TINTS[safeIndex % PHOTO_TINTS.length]}, var(--paper))` }}><Icon name="home2" /><span>{photo.label || 'Photo'}</span></div>;
 
     return (
       <div className="drawer-section">
-        <div className="drawer-label">Photos</div>
+        <div className="gallery-head-row">
+          <div className="drawer-label" style={{ margin: 0 }}>Photos</div>
+          <span className="drawer-hint">{realPhotos.length ? `${realPhotos.length} uploaded` : 'Upload one or multiple photos'}</span>
+        </div>
         <div className="gallery-frame">
           {slide}
+          {realPhotos.length > 0 && safeIndex === 0 && <span className="gallery-cover-badge">Cover</span>}
           {photos.length > 1 && (
             <>
               <button className="gallery-arrow left" type="button" aria-label="Previous photo" onClick={() => setEditGalleryIndex((idx) => idx - 1)}>‹</button>
@@ -2744,51 +2775,80 @@ function App() {
           )}
           <div className="gallery-count">{safeIndex + 1} / {photos.length}</div>
         </div>
-        <div style={{ display: 'flex', gap: '8px', marginTop: '8px' }}>
-          <input id="edit-photo-upload" type="file" accept="image/*" style={{ display: 'none' }} onChange={handleEditPhotoUpload} />
-          <button className="btn btn-ghost" style={{ flex: 1, justifyContent: 'center' }} type="button" onClick={() => document.getElementById('edit-photo-upload')?.click()}>+ Add photo</button>
-          {editDraft.photos.length > 0 && (
-            <button className="btn btn-ghost" type="button" onClick={removeEditPhoto}>Remove this photo</button>
+        <div className="gallery-actions-row">
+          <input id="edit-photo-upload" type="file" accept="image/*" multiple style={{ display: 'none' }} onChange={handleEditPhotoUpload} />
+          <button className="btn btn-ghost" style={{ flex: 1, justifyContent: 'center' }} type="button" onClick={() => document.getElementById('edit-photo-upload')?.click()}>+ Add photos</button>
+          {realPhotos.length > 1 && safeIndex !== 0 && (
+            <button className="btn btn-ghost" type="button" onClick={setEditCoverPhoto}>Set as cover</button>
           )}
+          {realPhotos.length > 0 && (
+            <button className="btn btn-ghost" type="button" onClick={removeEditPhoto}>Remove</button>
+          )}
+        </div>
+        <div className="photo-capacity" aria-label={`Photo storage used: ${usedPct}%`}>
+          <div className="photo-capacity-track">
+            <div className={`photo-capacity-fill ${meterTone}`} style={{ width: `${usedPct}%` }} />
+          </div>
+          <div className="photo-capacity-meta">
+            <span>{formatKB(usedBytes)} / {formatKB(MAX_LISTING_PHOTOS_TOTAL_BYTES)} used</span>
+            <span>{usedPct}%</span>
+          </div>
         </div>
       </div>
     );
   };
 
-  const handleEditPhotoUpload = (evt) => {
-    const file = evt.target.files?.[0];
-    if (!file) return;
-    optimizeImage(file, {
-      maxDimension: 800,
-      quality: 0.7,
-      maxDataUrlLength: MAX_LISTING_PHOTO_DATA_URL_LENGTH,
-    }).then(({ dataUrl }) => {
-      const currentPhotos = Array.isArray(editDraft?.photos) ? editDraft.photos : [];
-      if (estimateListingPhotosBytes([...currentPhotos, { type: 'image', src: dataUrl }]) > MAX_LISTING_PHOTOS_TOTAL_BYTES) {
-        setStatusMessage('This listing has reached the database photo size limit. Remove a photo before adding another.');
-        return;
-      }
-      setEditDraft((draft) => {
-        if (!draft) return draft;
-        const nextPhotos = [...draft.photos, { type: 'image', src: dataUrl }];
-        if (estimateListingPhotosBytes(nextPhotos) > MAX_LISTING_PHOTOS_TOTAL_BYTES) {
-          return draft;
+  const handleEditPhotoUpload = async (evt) => {
+    const files = Array.from(evt.target.files || []);
+    evt.target.value = '';
+    if (!files.length) return;
+    let working = Array.isArray(editDraft?.photos) ? [...editDraft.photos] : [];
+    const startCount = working.length;
+    let added = 0;
+    let skippedLimit = 0;
+    let lastError = '';
+    for (const file of files) {
+      try {
+        const { dataUrl } = await optimizeImage(file, {
+          maxDimension: 800,
+          quality: 0.7,
+          maxDataUrlLength: MAX_LISTING_PHOTO_DATA_URL_LENGTH,
+        });
+        const candidate = [...working, { type: 'image', src: dataUrl }];
+        if (estimateListingPhotosBytes(candidate) > MAX_LISTING_PHOTOS_TOTAL_BYTES) {
+          skippedLimit += 1;
+          continue;
         }
-        return { ...draft, photos: nextPhotos };
-      });
-      setEditGalleryIndex((prev) => prev + 1);
-    }).catch((error) => setStatusMessage(error.message));
+        working = candidate;
+        added += 1;
+      } catch (error) {
+        lastError = error.message || 'One photo could not be processed.';
+      }
+    }
+    if (added > 0) {
+      setEditDraft((draft) => (draft ? { ...draft, photos: working } : draft));
+      setEditGalleryIndex(startCount);
+    }
+    if (skippedLimit > 0) {
+      setStatusMessage(added > 0
+        ? `Added ${added} photo${added === 1 ? '' : 's'}. ${skippedLimit} skipped because the listing photo size limit was reached.`
+        : 'This listing has reached the database photo size limit. Remove a photo before adding another.');
+    } else if (lastError) {
+      setStatusMessage(lastError);
+    } else if (added > 1) {
+      setStatusMessage(`Added ${added} photos.`);
+    }
   };
 
   const removeEditPhoto = () => {
     if (!editDraft || !editDraft.photos.length) return;
+    const safeIndex = ((editGalleryIndex % editDraft.photos.length) + editDraft.photos.length) % editDraft.photos.length;
     setEditDraft((draft) => {
       if (!draft) return draft;
-      const nextPhotos = draft.photos.filter((_, idx) => idx !== editGalleryIndex);
-      const nextIndex = Math.max(0, editGalleryIndex - 1);
-      setEditGalleryIndex(nextIndex);
+      const nextPhotos = draft.photos.filter((_, idx) => idx !== safeIndex);
       return { ...draft, photos: nextPhotos };
     });
+    setEditGalleryIndex(Math.max(0, safeIndex - 1));
   };
 
   const saveListingEditor = async () => {
@@ -3901,60 +3961,6 @@ function App() {
     }
   };
 
-  const importListings = (rows, { mode = 'new', ownerId = null, agentId = null } = {}) => {
-    let created = 0, skipped = 0, errors = 0;
-    const existingNames = new Set(listings.map((l) => (l.name || '').trim().toLowerCase()));
-    const next = [];
-    if (mode !== 'new') {
-      return {
-        created: 0,
-        skipped: 0,
-        errors: 1,
-        mode,
-        message: 'Live-synced imports are not available until a source integration is configured.',
-      };
-    }
-    if (!Array.isArray(rows)) {
-      return { created: 0, skipped: 0, errors: 1, mode, message: 'Import data must be a list of listings.' };
-    }
-
-    rows.forEach((row, i) => {
-      if (!row || typeof row !== 'object' || Array.isArray(row)) { errors += 1; return; }
-      const name = String(row.name || '').trim();
-      const rate = Number(row.rate);
-      const rowCurrency = readCurrency(row.currency);
-      const currency = rowCurrency || NEW_LISTING_CURRENCY;
-      if (!name || rowCurrency === null || !Number.isFinite(rate) || rate <= 0 || checkAmount(rate, currency)) { errors += 1; return; }
-      if (existingNames.has(name.toLowerCase())) { skipped += 1; return; }
-      existingNames.add(name.toLowerCase());
-      const listingOwnerId = ownerId || row.ownerId || (currentRole === 'owner' ? currentOwner : undefined);
-      const listingAgentId = agentId || row.agentId || (currentRole === 'agent' ? currentAgent : undefined);
-      next.push({
-        id: `L-imp-${Date.now()}-${i}`,
-        name,
-        type: String(row.type || 'Apartment').trim() || 'Apartment',
-        rate,
-        currency,
-        occ: row.occ || '0%',
-        ownerId: listingOwnerId,
-        agentId: listingAgentId,
-        location: String(row.location || row.area || '').trim(),
-        photos: Array.isArray(row.photos) ? row.photos : [],
-        importMode: 'new',
-        published: true,
-      });
-      created += 1;
-    });
-    if (next.length) setListings((prev) => [...prev, ...next]);
-    return {
-      created,
-      skipped,
-      errors,
-      mode: 'new',
-      message: `Import as new: ${created} created, ${skipped} duplicates skipped, ${errors} invalid rows.`,
-    };
-  };
-
   const shareCatalogueInChat = (guestId, listingIds = []) => {
     const ids = listingIds.length ? listingIds : listings.slice(0, 5).map((l) => l.id);
     const names = ids.map((id) => listingById(id)?.name || id).filter(Boolean);
@@ -4502,6 +4508,7 @@ function App() {
 
   const viewContext = {
     showSetupGuide,
+    settingsTab, setSettingsTab,
     AGENTS: allAgents, CAL_START, GUESTS: allGuests, INBOX_THREADS: conversationThreads, RESERVATIONS: reservations,
     roleReservations: reservationsForRole, pendingAgentRequests, pendingOwnerRequests,
     clientNotifications: guestClientNotifications,
@@ -4549,7 +4556,7 @@ function App() {
     ownerOnsiteSyncMode: cloudOnsiteChatEnabled ? 'live' : 'local',
     sendOwnerOnsiteChatMessage,
     profileForPerson,
-    saveProfile, updateProfileListings,
+    updateProfileListings,
     completeFieldTask, assignTask, markFieldMessageRead, replyFieldMessage, dispatchFieldMessage, markAgentRepliesRead,
     fieldMessagesAll: fieldMessages, ownerJobUpdates, markOwnerJobRead, agentJobUpdates, markAgentJobRead, openWhatsAppLast, requestBrowserNotifyPermission,
     maintenanceBlocks, calendarStart, setCalendarStart,
@@ -4557,7 +4564,7 @@ function App() {
     ownerTasks, addOwnerTask, updateOwnerTask, completeOwnerTask, removeOwnerTask,
     taskAssignees, taskNotifications, markTaskNotificationRead, taskSyncError,
     taskSyncMode: cloudTaskSyncEnabled ? 'live' : 'local',
-    notifPrefs, setNotifPrefs, importListings, shareCatalogueInChat, calendarAlerts, pushCalendarAlert,
+    notifPrefs, setNotifPrefs, shareCatalogueInChat, calendarAlerts, pushCalendarAlert,
     shareCatalogue: createCatalogueShareLink, canShareCatalogue,
     // Subagent
     isOperatingAsSubagent, activateSubagent, returnToOwnerPortal, subagents, currentAgentRecord,
@@ -4577,22 +4584,17 @@ function App() {
     }} />;
 
     if (activeView === 'notifications') return <NotificationCenter context={viewContext} />;
-    if (activeView === 'notif-settings') return <NotifSettingsView context={viewContext} />;
     if (activeView === 'settings' && currentRole !== 'agent') return <RoleSettingsView context={viewContext} />;
 
     if (currentRole === 'agent') {
       if (activeView === 'dashboard') return <DashboardView openListingEditor={openListingEditor} go={go} openGuest={openGuest} openReservation={openReservation} pendingRequests={pendingAgentRequests} listings={agentListings} reservations={reservationsForRole} conversationThreads={conversationThreads} guestById={guestById} listingById={listingById} greetingName={currentAgentRecord?.name || agentByIdFull(currentAgent)?.name || 'there'} isOperatingAsSubagent={isOperatingAsSubagent} />;
       if (activeView === 'calendar') return <CalendarView mode="agent" listings={agentVisibleListings} reservations={calendarReservations} describeBar={describeCalendarBar} onOpenBar={openCalendarBar} startDate={calendarStart} onChangeStartDate={setCalendarStart} onOpenMaintenance={startMaintenanceBlock} ownerById={ownerByIdFull} agentById={agentByIdFull} onExportICal={exportCalendar} readOnlyListingIds={agentVisibleListings.filter((listing) => listing.agentId !== currentAgent).map((listing) => listing.id)} dayRules={dayRules} canEditDays={canEditDays} onDayRuleAction={applyDayRule} onRemoveDayRule={removeDayRule} onImportIcal={importIcalBlocks} />;
-      if (activeView === 'listing-import') return <ListingImportView context={viewContext} />;
-      if (activeView === 'notif-settings') return <NotifSettingsView context={viewContext} />;
       return <AgentViews view={activeView} context={viewContext} />;
     }
 
 
     if (currentRole === 'owner') {
       if (activeView === 'owner-calendar') return <CalendarView mode="owner" listings={ownerListings} reservations={calendarReservations} describeBar={describeCalendarBar} onOpenBar={openCalendarBar} startDate={calendarStart} onChangeStartDate={setCalendarStart} onOpenMaintenance={startMaintenanceBlock} ownerById={ownerByIdFull} agentById={agentByIdFull} onExportICal={exportCalendar} dayRules={dayRules} canEditDays={canEditDays} onDayRuleAction={applyDayRule} onRemoveDayRule={removeDayRule} onImportIcal={importIcalBlocks} />;
-      if (activeView === 'listing-import') return <ListingImportView context={viewContext} />;
-      if (activeView === 'notif-settings') return <NotifSettingsView context={viewContext} />;
       return <OwnerViews view={activeView} context={viewContext} />;
     }
 
@@ -4602,7 +4604,6 @@ function App() {
     }
 
 if (activeView === 'client-calendar') return <CalendarView mode="client" listings={listings.filter((listing) => listing.agentId)} reservations={calendarReservations} describeBar={describeCalendarBar} onOpenBar={openCalendarBar} startDate={calendarStart} onChangeStartDate={setCalendarStart} ownerById={ownerByIdFull} agentById={agentByIdFull} onExportICal={exportCalendar} exportLabel="Add my stays to calendar (.ics)" dayRules={dayRules} />;
-    if (activeView === 'notif-settings') return <NotifSettingsView context={viewContext} />;
     return <ClientViews view={activeView} context={viewContext} />;
   };
 
@@ -4832,10 +4833,33 @@ if (activeView === 'client-calendar') return <CalendarView mode="client" listing
       />
 
       <div className="main" role="main" id="main-content" tabIndex={-1}>
-        {storageErrors.map((error) => <div key={error} className="app-alert" role="alert">{error}</div>)}
-        {cloudSyncError && <div className="app-alert" role="alert">Cloud sync failed: {cloudSyncError}</div>}
+        {(() => {
+          const allErrors = [
+            ...storageErrors,
+            cloudSyncError ? (/insufficient permissions|permission-denied/i.test(cloudSyncError)
+              ? 'Cloud sync paused: your account does not have permission to access one or more collections.'
+              : `Cloud sync failed: ${cloudSyncError}`) : '',
+            reservationError || '',
+          ].filter(Boolean);
+          const uniqueErrors = [...new Set(allErrors)];
+          const alertKey = uniqueErrors.join('|');
+          if (!uniqueErrors.length || alertKey === dismissedAlertKey) return null;
+          return (
+            <div className="app-alert app-alert--banner" role="alert">
+              <div className="app-alert-copy">
+                <span>{uniqueErrors[0]}</span>
+                {uniqueErrors.length > 1 && (
+                  <small className="app-alert-more">+{uniqueErrors.length - 1} more issue{uniqueErrors.length - 1 === 1 ? '' : 's'}</small>
+                )}
+              </div>
+              <div className="app-alert-actions">
+                <button type="button" className="app-alert-btn" onClick={() => window.location.reload()}>Retry</button>
+                <button type="button" className="app-alert-dismiss" aria-label="Dismiss error banner" onClick={() => setDismissedAlertKey(alertKey)}>×</button>
+              </div>
+            </div>
+          );
+        })()}
         {cloudWorkspaceEnabled && !workspaceReady && <div className="app-status" role="status">Syncing your workspace data…</div>}
-        {reservationError && <div className="app-alert" role="alert">{reservationError}</div>}
         {statusMessage && <div className="app-status" role="status">{statusMessage}</div>}
         {showGuide && <GettingStarted guide={guide} name={mePerson.name} onAction={runGuideAction} onHide={hideGuide} />}
         <Suspense fallback={<div className="view active" role="status">Loading view…</div>}>
@@ -4892,6 +4916,16 @@ if (activeView === 'client-calendar') return <CalendarView mode="client" listing
         bookingError={bookingError}
         isBookingSubmitting={isBookingSubmitting}
         toggleTask={toggleTask}
+      />
+      <BottomNav
+        currentRole={currentRole}
+        activeView={activeView}
+        go={go}
+        isSidebarOpen={isSidebarOpen}
+        onOpenMore={() => setIsSidebarOpen((open) => !open)}
+        unreadBadge={currentRole === 'agent'
+          ? conversationThreads.reduce((count, thread) => count + (thread.unread || 0), 0)
+          : unreadNotifications}
       />
       <OfflineIndicator />
     </div>

@@ -6,6 +6,7 @@ import {
 import { listingsForLink } from '../lib/invites';
 import { buildFieldExport, buildGuestExport, buildOwnerExport } from '../lib/exports';
 import { todayISO } from '../lib/today';
+import NotifSettingsView from '../components/NotifSettingsView';
 
 function downloadJson(filename, data) {
   if (typeof URL === 'undefined' || !URL.createObjectURL) return false;
@@ -34,11 +35,13 @@ const TITLES = {
 /** Settings for owners, guests and field workers. Agents have their own page. */
 export default function RoleSettingsView({ context }) {
   const {
-    currentRole, me, mePerson = {}, saveProfile, go, openProfile, setStatusMessage, agentSettings = {}, saveListingDefaults,
+    currentRole, me, mePerson = {}, saveProfile, openProfile, setStatusMessage, agentSettings = {}, saveListingDefaults,
     listings, RESERVATIONS: reservations, dayRules, partnerOffers, fieldLinks, agentReviews, notifications,
     leaveFieldTeam, ownerById, agentById,
-    showSetupGuide, deleteMyAccount, isCloudAccount,
+    showSetupGuide, deleteMyAccount, isCloudAccount, settingsTab = 'general', setSettingsTab,
   } = context;
+  const activeTab = settingsTab === 'notifications' ? 'notifications' : 'general';
+  const selectTab = (tab) => setSettingsTab?.(tab);
 
   const [profile, setProfile] = useState({ name: mePerson.name || '', location: mePerson.location || '', bio: mePerson.bio || '' });
   const [profileMsg, setProfileMsg] = useState({ type: '', text: '' });
@@ -119,7 +122,37 @@ export default function RoleSettingsView({ context }) {
         </div>
       </div>
 
-      <div className="settings-grid">
+      <div className="settings-tabs" role="tablist" aria-label="Settings sections">
+        <button
+          type="button"
+          role="tab"
+          id="settings-tab-general"
+          aria-controls="settings-panel-general"
+          aria-selected={activeTab === 'general'}
+          className={`settings-tab${activeTab === 'general' ? ' active' : ''}`}
+          onClick={() => selectTab('general')}
+        >
+          General
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id="settings-tab-notifications"
+          aria-controls="settings-panel-notifications"
+          aria-selected={activeTab === 'notifications'}
+          className={`settings-tab${activeTab === 'notifications' ? ' active' : ''}`}
+          onClick={() => selectTab('notifications')}
+        >
+          Notifications
+        </button>
+      </div>
+
+      {activeTab === 'notifications' ? (
+        <div role="tabpanel" id="settings-panel-notifications" aria-labelledby="settings-tab-notifications">
+          <NotifSettingsView context={context} embedded />
+        </div>
+      ) : (
+      <div className="settings-grid" role="tabpanel" id="settings-panel-general" aria-labelledby="settings-tab-general">
         <form className="card settings-card" onSubmit={submitProfile} aria-label="Your profile" noValidate>
           <h2>Your profile</h2>
           <div className="settings-form">
@@ -205,12 +238,6 @@ export default function RoleSettingsView({ context }) {
           </section>
         )}
 
-        <section className="card settings-card" aria-label="Notifications">
-          <h2>Notifications</h2>
-          <p className="readonly-note">Choose which alerts you want to see.</p>
-          <div><button className="btn btn-ghost" type="button" onClick={() => go('notif-settings')}>Open notification settings</button></div>
-        </section>
-
         <section className="card settings-card" aria-label="Setup guide">
           <h2>Setup guide</h2>
           <p className="readonly-note">A short checklist on your home screen that ticks itself off as you set things up.</p>
@@ -257,6 +284,7 @@ export default function RoleSettingsView({ context }) {
           <Notice state={deleteMsg} />
         </section>
       </div>
+      )}
     </div>
   );
 }

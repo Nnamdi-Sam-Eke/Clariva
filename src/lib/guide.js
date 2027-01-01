@@ -34,7 +34,7 @@ const STEPS = {
       id: 'profile', title: 'Complete your profile', detail: 'Owners choose agents by their headline, areas and experience.', done: (s) => s.hasProfile, action: { type: 'go', view: 'agent-settings' }, cta: 'Edit profile',
     },
     {
-      id: 'listings', title: 'Add or import listings', detail: 'Import a spreadsheet, or connect to an owner in Owner Hub to manage theirs.', done: (s) => s.hasListings, action: { type: 'go', view: 'listing-import' }, cta: 'Import listings',
+      id: 'listings', title: 'Add your first listing', detail: 'Use Add listing to create a property, or connect to an owner in Owner Hub to manage theirs.', done: (s) => s.hasListings, action: { type: 'add-listing' }, cta: 'Add a listing',
     },
     {
       id: 'catalogue', title: 'Share your catalogue link', detail: 'Send one link so guests can browse everything you manage.', done: (s) => s.sharedCatalogue, action: { type: 'go', view: 'listings' }, cta: 'Open Listings',

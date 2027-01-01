@@ -64,37 +64,56 @@ function setStoredOptIn(uid, optedIn) {
 
 let sdkLoadPromise = null;
 
+async function ensureServiceWorkerReady() {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
+  try {
+    const existing = await navigator.serviceWorker.getRegistration('/');
+    if (existing) return existing;
+    return await navigator.serviceWorker.register('/OneSignalSDKWorker.js', { scope: '/' });
+  } catch {
+    return null;
+  }
+}
+
 function loadOneSignalSDK() {
   if (typeof window === 'undefined') return Promise.resolve(null);
   const appId = getOneSignalAppId();
-  if (!appId) return Promise.resolve(null);
+  if (!appId || !isPushSupported()) return Promise.resolve(null);
   if (sdkLoadPromise) return sdkLoadPromise;
 
   sdkLoadPromise = new Promise((resolve) => {
-    window.OneSignalDeferred = window.OneSignalDeferred || [];
-
-    const existing = document.querySelector(`script[src="${ONESIGNAL_SCRIPT_SRC}"]`);
-    if (!existing) {
-      const script = document.createElement('script');
-      script.src = ONESIGNAL_SCRIPT_SRC;
-      script.defer = true;
-      script.onerror = () => resolve(null);
-      document.head.appendChild(script);
-    }
-
-    window.OneSignalDeferred.push(async (OneSignal) => {
-      try {
-        await OneSignal.init({
-          appId,
-          serviceWorkerPath: 'OneSignalSDKWorker.js',
-          serviceWorkerParam: { scope: '/' },
-          notifyButton: { enable: false },
-        });
-        resolve(OneSignal);
-      } catch (error) {
-        console.error('OneSignal could not be initialized', error);
+    ensureServiceWorkerReady().then((registration) => {
+      // Avoid OneSignal [WM] "No SW registration for postMessage" warning when SW isn't available.
+      if (!registration) {
         resolve(null);
+        return;
       }
+
+      window.OneSignalDeferred = window.OneSignalDeferred || [];
+
+      const existing = document.querySelector(`script[src="${ONESIGNAL_SCRIPT_SRC}"]`);
+      if (!existing) {
+        const script = document.createElement('script');
+        script.src = ONESIGNAL_SCRIPT_SRC;
+        script.defer = true;
+        script.onerror = () => resolve(null);
+        document.head.appendChild(script);
+      }
+
+      window.OneSignalDeferred.push(async (OneSignal) => {
+        try {
+          await OneSignal.init({
+            appId,
+            serviceWorkerPath: '/OneSignalSDKWorker.js',
+            serviceWorkerParam: { scope: '/' },
+            notifyButton: { enable: false },
+          });
+          resolve(OneSignal);
+        } catch (error) {
+          console.error('OneSignal could not be initialized', error);
+          resolve(null);
+        }
+      });
     });
   });
 
@@ -117,8 +136,8 @@ export async function loginOneSignal(uid) {
 
 /** Unlinks the current browser session on sign-out. */
 export async function logoutOneSignal() {
-  if (!getOneSignalAppId()) return;
-  const OneSignal = await loadOneSignalSDK();
+  if (!getOneSignalAppId() || !sdkLoadPromise) return;
+  const OneSignal = await sdkLoadPromise;
   if (!OneSignal) return;
   try {
     await OneSignal.logout();

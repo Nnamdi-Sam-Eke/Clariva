@@ -106,7 +106,15 @@ export default function DashboardView({
                 <span className="dashboard-property-stat">{listing.occ}</span>
               </button>
             ))}
-            {listings.length === 0 && <div className="dashboard-empty">No listings have been added yet.</div>}
+            {listings.length === 0 && (
+              <div className="dashboard-empty dashboard-empty--cta">
+                <div className="dashboard-empty-copy">
+                  <b>No listings yet</b>
+                  <small>Add your first property to start tracking stays and sharing your catalogue.</small>
+                </div>
+                <button className="btn btn-primary" type="button" onClick={() => openListingEditor()}>+ Add your first listing</button>
+              </div>
+            )}
           </div>
         </section>
       </div>

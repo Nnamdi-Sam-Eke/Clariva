@@ -280,7 +280,7 @@ describe('Clariva app workflows', () => {
     const listingCard = (await screen.findByText('Villa Lagos')).closest('.listing-card');
     await user.click(within(listingCard).getByRole('button', { name: 'Edit listing' }));
     const editDialog = await screen.findByRole('dialog', { name: 'Edit Villa Lagos' });
-    await user.type(within(editDialog).getByLabelText(/Features & perks/), 'Wi-Fi{Enter}Snooker table{Enter}Large pool');
+    await user.type(within(editDialog).getByLabelText(/Amenities/), 'Wi-Fi{Enter}Snooker table{Enter}Large pool');
     await user.type(within(editDialog).getByLabelText('Check-in instructions'), 'Collect keys from the lockbox.');
     await user.type(within(editDialog).getByLabelText('Check-out instructions'), 'Leave keys on the entry table.');
     await user.type(within(editDialog).getByLabelText('Wi-Fi network'), 'Clariva Guest');
@@ -930,9 +930,9 @@ describe('Clariva app workflows', () => {
 
     await user.click(screen.getByRole('button', { name: 'Add a listing' }));
     const listingDrawer = screen.getByRole('dialog', { name: 'Add listing' });
-    expect(within(listingDrawer).getByRole('button', { name: '+ Add photo' })).toBeTruthy();
+    expect(within(listingDrawer).getByRole('button', { name: '+ Add photos' })).toBeTruthy();
     await user.type(screen.getByLabelText('Building / apartment name'), 'Harbor View');
-    await user.type(screen.getByLabelText('Type'), 'Apartment');
+    await user.type(screen.getByLabelText('Property type'), 'Apartment');
     await user.clear(screen.getByLabelText('Nightly rate'));
     await user.type(screen.getByLabelText('Nightly rate'), '150');
     await user.click(screen.getByRole('button', { name: 'Add listing', exact: true }));
@@ -1085,28 +1085,6 @@ describe('Clariva app workflows', () => {
     });
   });
 
-  it('imports reviewed listings into the active agent portfolio without assigning the owner account', async () => {
-    const user = userEvent.setup();
-    render(<App />);
-    await user.click(screen.getByRole('button', { name: 'Agent', exact: true }));
-    await user.click(screen.getByRole('button', { name: 'Import listings' }));
-    await screen.findByRole('heading', { name: 'Import listings' });
-    await user.clear(screen.getByRole('textbox', { name: 'Listing data' }));
-    fireEvent.change(screen.getByRole('textbox', { name: 'Listing data' }), {
-      target: { value: '[{"name":"Agent Import Test Home","type":"Studio","rate":145,"location":"Lagos"}]' },
-    });
-    await user.click(screen.getByRole('button', { name: 'Review import' }));
-    await user.click(screen.getByRole('button', { name: 'Import 1 listing as new' }));
-
-    await waitFor(() => {
-      const imported = JSON.parse(window.localStorage.getItem('clariva.listings.v1'))
-        .find((listing) => listing.name === 'Agent Import Test Home');
-      expect(imported.agentId).toBe('A1');
-      expect(imported.ownerId).toBeUndefined();
-      expect(imported.importMode).toBe('new');
-    });
-  });
-
   it('creates, assigns, edits, completes, and notifies shared owner tasks', async () => {
     const user = userEvent.setup();
     render(<App />);
@@ -1218,7 +1196,7 @@ describe('Clariva app workflows', () => {
     const app = render(<App />);
     await user.click(screen.getByRole('button', { name: '+ Add listing' }));
     await user.type(screen.getByLabelText('Building / apartment name'), 'Courtyard Studio');
-    await user.type(screen.getByLabelText('Type'), 'Studio');
+    await user.type(screen.getByLabelText('Property type'), 'Studio');
     // New listings start in naira at ₦50,000.
     expect(screen.getByLabelText('Currency').value).toBe('NGN');
     expect(screen.getByLabelText('Nightly rate').value).toBe('50000');

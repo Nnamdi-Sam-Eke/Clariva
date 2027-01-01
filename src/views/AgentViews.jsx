@@ -46,7 +46,7 @@ export function ReservationsView({ context, canDecide = true }) {
         <div className="page-head">
           <div><h1 className="page-title">Reservations</h1><div className="page-sub">{canDecide ? 'Upcoming and in-flight stays across your listings.' : 'Reservation activity for your properties; your agent manages decisions.'}{pendingCount > 0 && canDecide ? ` ${pendingCount} booking request${pendingCount === 1 ? '' : 's'} need${pendingCount === 1 ? 's' : ''} your decision.` : ''}</div></div>
         </div>
-        <div className="card table-card">
+        <div className="card table-card desktop-table-wrap">
           <table>
             <thead>
               <tr>
@@ -105,6 +105,70 @@ export function ReservationsView({ context, canDecide = true }) {
             </tbody>
           </table>
         </div>
+        <div className="mobile-card-list" aria-label="Reservations list">
+          {reservations.map((r) => {
+            const g = guestById(r.guest);
+            const l = listingById(r.listing);
+            const isBookingRequest = canDecide && r.dateReserved && r.status === 'pending';
+            const isClientAction = canDecide && r.clientAction?.status === 'pending';
+            return (
+              <article className="card mobile-record-card" key={`m-${r.id}`}>
+                <div className="mobile-record-head">
+                  <span className="mono mobile-record-id">{r.id}</span>
+                  <span className={`pill pill-${r.status}`}>{r.status === 'confirmed' ? '✓ Confirmed' : r.status === 'pending' ? 'Pending' : r.status === 'rejected' ? 'Rejected' : 'Cancelled'}</span>
+                </div>
+                <div className="mobile-record-title">
+                  {r.offlineBooking ? <span>{r.offlineGuestName || 'Offline guest'} <span className="readonly-note">· Offline</span></span> : g ? <button className="chip-link" type="button" onClick={() => openGuest(g.id)}>{g.name}</button> : 'Guest'}
+                </div>
+                <div className="mobile-record-meta">
+                  <span>{l?.name || 'Listing'}</span>
+                  <span>·</span>
+                  <span>{r.channel}</span>
+                </div>
+                <div className="mobile-record-grid">
+                  <div>
+                    <small>Dates</small>
+                    <strong>{fmtDate(r.in)} → {fmtDate(r.out)}</strong>
+                  </div>
+                  <div style={{ textAlign: 'right' }}>
+                    <small>Amount</small>
+                    <button className="chip-link" type="button" onClick={() => openReservation(r.id)}>{formatMoney(r.paid, reservationCurrency(r, l))}</button>
+                  </div>
+                </div>
+                {canDecide && isBookingRequest && (
+                  <div className="mobile-record-actions">
+                    <button className="btn btn-primary" type="button" disabled={busyId === r.id} onClick={() => decide(r.id, 'confirmed')}>{busyId === r.id ? 'Saving…' : 'Accept'}</button>
+                    <button className="btn btn-ghost" type="button" disabled={busyId === r.id} onClick={() => decide(r.id, 'rejected')}>Reject</button>
+                  </div>
+                )}
+                {canDecide && isClientAction && (
+                  <div className="mobile-record-actions-wrap">
+                    <div className="readonly-note">
+                      {r.clientAction.type === 'cancellation'
+                        ? 'Cancellation requested'
+                        : `Change to ${fmtDate(r.clientAction.in)} → ${fmtDate(r.clientAction.out)}`}
+                    </div>
+                    <div className="mobile-record-actions">
+                      <button className="btn btn-primary" type="button" disabled={busyId === r.id} onClick={() => reviewClientAction(r.id, 'approved')}>
+                        {busyId === r.id ? 'Saving…' : r.clientAction.type === 'cancellation' ? 'Approve cancellation' : 'Approve change'}
+                      </button>
+                      <button className="btn btn-ghost" type="button" disabled={busyId === r.id} onClick={() => reviewClientAction(r.id, 'rejected')}>Reject</button>
+                    </div>
+                  </div>
+                )}
+              </article>
+            );
+          })}
+          {reservations.length === 0 && (
+            <div className="card dashboard-empty dashboard-empty--cta">
+              <div className="dashboard-empty-copy">
+                <b>No reservations yet</b>
+                <small>Share your catalogue link or add a property to start receiving booking requests.</small>
+              </div>
+              <button className="btn btn-ghost" type="button" onClick={() => context.go?.(canDecide ? 'listings' : 'owner-listings')}>View listings</button>
+            </div>
+          )}
+        </div>
       </div>
     );
   
@@ -142,6 +206,15 @@ export function ListingsView({ context }) {
             );
           })}
         </div>
+        {(context.agentVisibleListings || listings).length === 0 && (
+          <div className="card dashboard-empty dashboard-empty--cta" style={{ marginTop: 12 }}>
+            <div className="dashboard-empty-copy">
+              <b>No listings yet</b>
+              <small>Create your first property or connect with an owner in Owner Hub to manage theirs.</small>
+            </div>
+            <button className="btn btn-primary" type="button" onClick={() => openListingEditor()}>+ Add your first listing</button>
+          </div>
+        )}
       </div>
     );
   
@@ -154,7 +227,7 @@ export function GuestsView({ context }) {
     return (
       <div className="view active">
         <div className="page-head"><div><h1 className="page-title">Guests</h1><div className="page-sub">Familiar names, travel patterns and record of stays.</div></div></div>
-        <div className="card table-card">
+        <div className="card table-card desktop-table-wrap">
           <table>
             <thead><tr><th>Guest</th><th>Status</th><th>Stays</th><th>Current booking</th><th>Contact</th></tr></thead>
             <tbody>
@@ -177,6 +250,41 @@ export function GuestsView({ context }) {
               })}
             </tbody>
           </table>
+        </div>
+        <div className="mobile-card-list" aria-label="Guests list">
+          {GUESTS.map((g) => {
+            const current = RESERVATIONS.find((r) => r.guest === g.id && new Date(`${r.out}T00:00:00`) >= CAL_START);
+            return (
+              <article className="card mobile-record-card" key={`mg-${g.id}`}>
+                <div className="mobile-record-head">
+                  <div className="guest-cell">
+                    <div className="guest-dot">{g.name.split(' ').map((w) => w[0]).join('')}</div>
+                    <button className="chip-link" type="button" onClick={() => openGuest(g.id)}>{g.name}</button>
+                  </div>
+                  {g.vip ? <span className="pill pill-vip">VIP</span> : <span className="pill pill-cancelled">Standard</span>}
+                </div>
+                <div className="mobile-record-grid">
+                  <div>
+                    <small>Stays</small>
+                    <strong>{g.stays}</strong>
+                  </div>
+                  <div style={{ textAlign: 'right' }}>
+                    <small>Current booking</small>
+                    <div>{current ? <button className="chip-link" type="button" onClick={() => openReservation(current.id)}>{listingById(current.listing)?.name || 'Booking'}</button> : '—'}</div>
+                  </div>
+                </div>
+                {g.contact && <div className="mono mobile-record-contact">{g.contact}</div>}
+              </article>
+            );
+          })}
+          {GUESTS.length === 0 && (
+            <div className="card dashboard-empty">
+              <div className="dashboard-empty-copy">
+                <b>No guests yet</b>
+                <small>Guests will appear here as soon as someone books or sends an inquiry.</small>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     );

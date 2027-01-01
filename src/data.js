@@ -142,37 +142,35 @@ export const NAV_CONFIG = {
       { view: 'agent-field-team', icon: 'user', text: 'Field team' },
       { view: 'partner-listings', icon: 'tag', text: 'Partner listings' },
     ] },
-    { label: 'Manage', items: [
-      { view: 'listing-import', icon: 'layers', text: 'Import listings' },
-    ] },
     { label: 'System', items: [
-      { view: 'notif-settings', icon: 'gear', text: 'Notifications' },
       { view: 'agent-settings', icon: 'gear', text: 'Settings' },
     ] },
   ],
   owner: [
-    { label: 'Your Portfolio', items: [
+    { label: 'Portfolio', items: [
       { view: 'owner-dashboard', icon: 'home', text: 'Dashboard' },
       { view: 'owner-listings', icon: 'home2', text: 'Listings' },
       { view: 'owner-calendar', icon: 'cal', text: 'Calendar' },
       { view: 'owner-reservations', icon: 'book', text: 'Reservations' },
+    ] },
+    { label: 'Finance', items: [
       { view: 'owner-financials', icon: 'dollar', text: 'Financials' },
       { view: 'owner-reports', icon: 'chart', text: 'Reports' },
     ] },
-    { label: 'Team', items: [
-      { view: 'owner-tasks', icon: 'check', text: 'Tasks' },
-      { view: 'owner-onsite-chat', icon: 'msg', text: 'On-site chat' },
-      { view: 'owner-notices', icon: 'msg', text: 'Notices' },
-      { view: 'owner-job-updates', icon: 'check', text: 'Job updates' },
+    { label: 'Team & Agents', items: [
       { view: 'owner-agent-hub', icon: 'user', text: 'Agent Hub' },
       { view: 'owner-agent-directory', icon: 'layers', text: 'Agent directory' },
       { view: 'owner-field-team', icon: 'user', text: 'Field team' },
-      { view: 'owner-partners', icon: 'link', text: 'Partner agents' },
+      { view: 'owner-tasks', icon: 'check', text: 'Tasks' },
       { view: 'owner-holds', icon: 'cal', text: 'Hold requests' },
+      { view: 'owner-partners', icon: 'link', text: 'Partner agents' },
     ] },
-    { label: 'Tools', items: [
-      { view: 'listing-import', icon: 'layers', text: 'Import listings' },
-      { view: 'notif-settings', icon: 'gear', text: 'Notifications' },
+    { label: 'Messages', items: [
+      { view: 'owner-onsite-chat', icon: 'msg', text: 'On-site chat' },
+      { view: 'owner-notices', icon: 'msg', text: 'Notices' },
+      { view: 'owner-job-updates', icon: 'check', text: 'Job updates' },
+    ] },
+    { label: 'System', items: [
       { view: 'settings', icon: 'gear', text: 'Settings' },
     ] },
   ],
@@ -184,7 +182,6 @@ export const NAV_CONFIG = {
       { view: 'client-messages', icon: 'msg', text: 'Messages' },
       { view: 'client-explore', icon: 'home2', text: 'Explore Stays' },
       { view: 'client-saved', icon: 'book', text: 'Saved' },
-      { view: 'notif-settings', icon: 'gear', text: 'Notification settings' },
       { view: 'settings', icon: 'gear', text: 'Settings' },
     ] },
   ],

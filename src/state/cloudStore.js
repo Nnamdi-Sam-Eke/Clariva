@@ -112,7 +112,11 @@ export function useRemoteCollection({
         if (cancelled) return;
         console.error(`Unable to read ${collection}.`, error);
         results.set(index, results.get(index) || []);
-        setState((current) => ({ ...current, ready: true, error: 'Some data could not be loaded. Check your connection and try again.' }));
+        const isPermission = error?.code === 'permission-denied' || /insufficient permissions/i.test(String(error?.message || ''));
+        const message = isPermission
+          ? 'Some workspace data could not be loaded because your account does not have permission for those records.'
+          : 'Some data could not be loaded. Check your connection and try again.';
+        setState((current) => ({ ...current, ready: true, error: message }));
       }));
     });
 
@@ -136,7 +140,11 @@ export function useRemoteCollection({
     })).catch((error) => {
       console.error(`Unable to save ${collection}.`, error);
       recordsRef.current = previous;
-      setState((current) => ({ ...current, records: previous, error: 'Your change could not be saved. Check your connection and try again.' }));
+      const isPermission = error?.code === 'permission-denied' || /insufficient permissions/i.test(String(error?.message || ''));
+      const message = isPermission
+        ? 'Your change could not be saved because your account lacks permission for this record.'
+        : 'Your change could not be saved. Check your connection and try again.';
+      setState((current) => ({ ...current, records: previous, error: message }));
     });
   }, [active, adapter, collection, toDoc]);
 

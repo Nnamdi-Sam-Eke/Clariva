@@ -2,7 +2,9 @@ import { useMemo, useState } from 'react';
 import DayControls from './DayControls';
 import IcalImportPanel from './IcalImportPanel';
 import { resolveDay } from '../lib/dayRules';
-import { formatMoney, listingCurrency } from '../lib/money';
+import {
+  NEW_LISTING_CURRENCY, formatMoney, formatTotals, listingCurrency, reservationCurrency, sumByCurrency,
+} from '../lib/money';
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const DAY_MS = 86400000;
@@ -162,6 +164,48 @@ export default function CalendarView({
     item.listing === listingId && (item.maintenanceBlock || item.dayBlock) && item.status !== 'cancelled' && iso >= item.in && iso < item.out
   ));
 
+  const monthSummary = useMemo(() => {
+    if (mode === 'client' || subset.length === 0) return null;
+    const monthStartISO = toISO(month);
+    const nextMonthStart = new Date(month.getFullYear(), month.getMonth() + 1, 1);
+    const monthEndISO = toISO(nextMonthStart);
+    const daysInMonth = Math.max(1, dayDiff(month, nextMonthStart));
+    let bookedNights = 0;
+    const confirmedOverlapping = [];
+    const pendingOverlapping = [];
+    const emptyCurrency = subset[0] ? listingCurrency(subset[0]) : NEW_LISTING_CURRENCY;
+    const currencyOf = (r) => reservationCurrency(r, subset.find((l) => l.id === r.listing));
+
+    items.forEach(({ reservation: r }) => {
+      if (r.maintenanceBlock || r.dayBlock || r.status === 'cancelled' || r.status === 'rejected') return;
+      const overlapStart = r.in > monthStartISO ? r.in : monthStartISO;
+      const overlapEnd = r.out < monthEndISO ? r.out : monthEndISO;
+      if (overlapEnd <= overlapStart) return;
+      const nights = dayDiff(fromISO(overlapStart), fromISO(overlapEnd));
+      if (r.status === 'confirmed') {
+        bookedNights += nights;
+        confirmedOverlapping.push(r);
+      } else if (r.status === 'pending') {
+        pendingOverlapping.push(r);
+      }
+    });
+
+    const totalPossibleNights = subset.length * daysInMonth;
+    const occupancyPct = Math.min(100, Math.round((bookedNights / totalPossibleNights) * 100));
+    const confirmedRevenue = sumByCurrency(confirmedOverlapping, (r) => r.paid || 0, currencyOf);
+    const pendingRevenue = sumByCurrency(pendingOverlapping, (r) => r.paid || 0, currencyOf);
+
+    return {
+      bookedNights,
+      totalPossibleNights,
+      occupancyPct,
+      confirmedRevenue,
+      pendingCount: pendingOverlapping.length,
+      pendingRevenue,
+      emptyCurrency,
+    };
+  }, [items, mode, month, subset]);
+
   return (
     <div className="view active acal-view">
       <div className="page-head">
@@ -220,6 +264,30 @@ export default function CalendarView({
           </select>
         </label>
       </div>
+
+      {monthSummary && (
+        <div className="cal-summary-bar" aria-label={`Monthly summary for ${monthLabel}`}>
+          <div className="cal-summary-stat">
+            <small>Booked nights</small>
+            <strong className="mono">{monthSummary.bookedNights} / {monthSummary.totalPossibleNights}</strong>
+          </div>
+          <div className="cal-summary-stat">
+            <small>Occupancy</small>
+            <strong className="mono">{monthSummary.occupancyPct}%</strong>
+          </div>
+          <div className="cal-summary-stat">
+            <small>Confirmed revenue</small>
+            <strong className="mono" style={{ color: 'var(--success)' }}>{formatTotals(monthSummary.confirmedRevenue, monthSummary.emptyCurrency)}</strong>
+          </div>
+          <div className="cal-summary-stat">
+            <small>Pending requests</small>
+            <strong className="mono" style={{ color: monthSummary.pendingCount ? 'var(--warning)' : 'var(--ink)' }}>
+              {monthSummary.pendingCount}
+              {monthSummary.pendingCount > 0 ? ` · ${formatTotals(monthSummary.pendingRevenue, monthSummary.emptyCurrency)}` : ''}
+            </strong>
+          </div>
+        </div>
+      )}
 
       {subset.length === 0 ? (
         <div className="cal-wrap"><div className="cal-empty">No listings match these filters.</div></div>

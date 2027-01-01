@@ -3,7 +3,7 @@ import { getOneSignalAppId, isIOSStandaloneNeeded, isPushSupported, isStandalone
 import PWAInstallButton from './PWAInstallButton';
 
 /** Per-person notification settings: which kinds of updates, which channels carry them, and this device's push registration. */
-export default function NotifSettingsView({ context }) {
+export default function NotifSettingsView({ context, embedded = false }) {
   const {
     myNotifPrefs,
     setMyNotifPref,
@@ -37,18 +37,28 @@ export default function NotifSettingsView({ context }) {
     </label>
   );
 
-  return (
-    <div className="view active">
-      <div className="page-head">
-        <div>
-          <h1 className="page-title">Notification preferences</h1>
-          <div className="page-sub">Choose what you hear about and how. These settings follow your account across devices.</div>
-        </div>
-        <button type="button" className="btn btn-ghost" onClick={() => go('notifications')}>Back to notifications</button>
+  const header = embedded ? (
+    <div className="settings-subhead">
+      <p className="readonly-note" style={{ margin: 0 }}>
+        Choose what you hear about and how. These settings follow your account across devices.
+      </p>
+      <button type="button" className="btn btn-ghost" onClick={() => go('notifications')}>
+        View notifications
+      </button>
+    </div>
+  ) : (
+    <div className="page-head">
+      <div>
+        <h1 className="page-title">Notification preferences</h1>
+        <div className="page-sub">Choose what you hear about and how. These settings follow your account across devices.</div>
       </div>
-      <div className="settings-grid">
-        <section className="card settings-card" aria-label="What to notify me about">
-          <h2>What to notify me about</h2>
+      <button type="button" className="btn btn-ghost" onClick={() => go('notifications')}>Back to notifications</button>
+    </div>
+  );
+  const content = (
+    <div className="settings-grid">
+      <section className="card settings-card" aria-label="What to notify me about">
+        <h2>What to notify me about</h2>
           {CATEGORIES.map((item) => <Row key={item.key} item={item} />)}
         </section>
         <section className="card settings-card" aria-label="How to reach me">
@@ -72,6 +82,22 @@ export default function NotifSettingsView({ context }) {
           </div>
 
           <div className="push-device-box" aria-label="Push alerts on this device">
+            <div className="push-status-row">
+              <strong>Background push alerts</strong>
+              <span className={`pill ${pushDeviceState.registered ? 'pill-confirmed' : permission === 'denied' ? 'pill-rejected' : iosInstallNeeded ? 'pill-pending' : 'pill-cancelled'}`}>
+                {pushDeviceState.registered
+                  ? 'Subscribed'
+                  : permission === 'denied'
+                    ? 'Blocked'
+                    : iosInstallNeeded
+                      ? 'Add to Home Screen'
+                      : !pushSupported
+                        ? 'Unsupported'
+                        : !oneSignalConfigured
+                          ? 'Not configured'
+                          : 'Ready'}
+              </span>
+            </div>
             <div className="push-device-actions">
               {isCloudAccount && enableDevicePush && (
                 pushDeviceState.registered ? (
@@ -87,10 +113,10 @@ export default function NotifSettingsView({ context }) {
                   <button
                     type="button"
                     className="btn btn-primary"
-                    disabled={pushDeviceState.busy}
+                    disabled={pushDeviceState.busy || permission === 'denied'}
                     onClick={enableDevicePush}
                   >
-                    {pushDeviceState.busy ? 'Enabling…' : 'Enable push on this device'}
+                    {pushDeviceState.busy ? 'Enabling…' : permission === 'denied' ? 'Blocked in browser' : 'Enable push on this device'}
                   </button>
                 )
               )}
@@ -101,18 +127,35 @@ export default function NotifSettingsView({ context }) {
                 || (!isCloudAccount
                   ? 'Sign in with a verified account to receive background push alerts on your phone, tablet, or laptop.'
                   : iosInstallNeeded
-                    ? 'On iPhone or iPad, add Clariva to your Home Screen first so iOS allows background push alerts.'
-                    : pushDeviceState.registered
-                      ? 'This device is subscribed via OneSignal for background push alerts even when Clariva is closed.'
-                      : !pushSupported
-                        ? 'This browser does not support Web Push notifications.'
-                        : !oneSignalConfigured
-                          ? 'OneSignal is ready — set VITE_ONESIGNAL_APP_ID to enable live push alerts on this device.'
-                          : 'Get lock-screen alerts on this device even when Clariva is closed.')}
+                    ? 'On iPhone or iPad, tap Share → Add to Home Screen first so iOS allows background push alerts.'
+                    : permission === 'denied'
+                      ? 'Notifications are blocked in your browser site settings. Open your browser lock/settings icon and switch Notifications to Allow, then reload.'
+                      : pushDeviceState.registered
+                        ? 'This device is subscribed via OneSignal for background push alerts even when Clariva is closed.'
+                        : !pushSupported
+                          ? 'This browser does not support Web Push notifications.'
+                          : !oneSignalConfigured
+                            ? 'OneSignal is ready — set VITE_ONESIGNAL_APP_ID to enable live push alerts on this device.'
+                            : 'Get lock-screen alerts on this device even when Clariva is closed.')}
             </p>
           </div>
         </section>
       </div>
+  );
+
+  if (embedded) {
+    return (
+      <>
+        {header}
+        {content}
+      </>
+    );
+  }
+
+  return (
+    <div className="view active">
+      {header}
+      {content}
     </div>
   );
 }

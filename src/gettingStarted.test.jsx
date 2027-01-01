@@ -55,7 +55,7 @@ describe('Getting-started guide in the app', () => {
     render(<App />);
     const expectations = {
       Owner: ['Add your first listing', 'Connect an agent', 'Set your booking defaults', 'Invite on-site staff'],
-      Agent: ['Complete your profile', 'Add or import listings', 'Share your catalogue link'],
+      Agent: ['Complete your profile', 'Add your first listing', 'Share your catalogue link'],
       'On-site': ['Join a team', 'Complete a job', 'Check your inbox'],
     };
     for (const [name, titles] of Object.entries(expectations)) {

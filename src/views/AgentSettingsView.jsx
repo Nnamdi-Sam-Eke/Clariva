@@ -5,6 +5,7 @@ import {
 } from '../lib/money';
 import { buildAgentExport } from '../lib/agentSettings';
 import { todayISO } from '../lib/today';
+import NotifSettingsView from '../components/NotifSettingsView';
 
 function downloadJson(filename, data) {
   if (typeof URL === 'undefined' || !URL.createObjectURL) return false;
@@ -28,9 +29,11 @@ function Notice({ state }) {
 export default function AgentSettingsView({ context }) {
   const {
     currentAgent, agentProfile = {}, agentSettings = {}, saveAgentProfessionalProfile, saveAgentListingDefaults,
-    openProfile, go, listings, reservations, dayRules, agentReviews, setStatusMessage,
-    showSetupGuide, deleteMyAccount, isCloudAccount,
+    openProfile, listings, reservations, dayRules, agentReviews, setStatusMessage,
+    showSetupGuide, deleteMyAccount, isCloudAccount, settingsTab = 'general', setSettingsTab,
   } = context;
+  const activeTab = settingsTab === 'notifications' ? 'notifications' : 'general';
+  const selectTab = (tab) => setSettingsTab?.(tab);
   const defaults = agentSettings[currentAgent]?.listingDefaults || {};
 
   const [profile, setProfile] = useState({
@@ -102,11 +105,41 @@ export default function AgentSettingsView({ context }) {
       <div className="page-head">
         <div>
           <h1 className="page-title">Settings</h1>
-          <div className="page-sub">How you appear to owners and guests, and how new listings start out.</div>
+          <div className="page-sub">How you appear to owners and guests, new listing defaults, and notification preferences.</div>
         </div>
       </div>
 
-      <div className="settings-grid">
+      <div className="settings-tabs" role="tablist" aria-label="Settings sections">
+        <button
+          type="button"
+          role="tab"
+          id="settings-tab-general"
+          aria-controls="settings-panel-general"
+          aria-selected={activeTab === 'general'}
+          className={`settings-tab${activeTab === 'general' ? ' active' : ''}`}
+          onClick={() => selectTab('general')}
+        >
+          General
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id="settings-tab-notifications"
+          aria-controls="settings-panel-notifications"
+          aria-selected={activeTab === 'notifications'}
+          className={`settings-tab${activeTab === 'notifications' ? ' active' : ''}`}
+          onClick={() => selectTab('notifications')}
+        >
+          Notifications
+        </button>
+      </div>
+
+      {activeTab === 'notifications' ? (
+        <div role="tabpanel" id="settings-panel-notifications" aria-labelledby="settings-tab-notifications">
+          <NotifSettingsView context={context} embedded />
+        </div>
+      ) : (
+      <div className="settings-grid" role="tabpanel" id="settings-panel-general" aria-labelledby="settings-tab-general">
         <form className="card settings-card" onSubmit={saveProfile} aria-label="Public profile" noValidate>
           <h2>Public profile</h2>
           <div className="settings-form">
@@ -168,12 +201,6 @@ export default function AgentSettingsView({ context }) {
           <Notice state={defaultsMsg} />
         </form>
 
-        <section className="card settings-card" aria-label="Notifications">
-          <h2>Notifications</h2>
-          <p className="readonly-note">Choose which alerts you want to see.</p>
-          <div><button className="btn btn-ghost" type="button" onClick={() => go('notif-settings')}>Open notification settings</button></div>
-        </section>
-
         <section className="card settings-card" aria-label="Setup guide">
           <h2>Setup guide</h2>
           <p className="readonly-note">A short checklist on your home screen that ticks itself off as you set things up.</p>
@@ -220,6 +247,7 @@ export default function AgentSettingsView({ context }) {
           <Notice state={deleteMsg} />
         </section>
       </div>
+      )}
     </div>
   );
 }

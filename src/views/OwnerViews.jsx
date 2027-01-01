@@ -145,7 +145,15 @@ export function OwnerDashboardView({ context }) {
                 </div>
               </article>
             ))}
-            {props.length === 0 && <div className="card dashboard-empty">No properties are linked to your account yet.</div>}
+            {props.length === 0 && (
+              <div className="card dashboard-empty dashboard-empty--cta">
+                <div className="dashboard-empty-copy">
+                  <b>No properties yet</b>
+                  <small>Add your first property to track bookings, occupancy, and payouts.</small>
+                </div>
+                <button className="btn btn-primary" type="button" onClick={() => context.openListingEditor?.()}>+ Add your first listing</button>
+              </div>
+            )}
           </div>
         </section>
         <section className="dashboard-panel">
@@ -291,21 +299,42 @@ export function OwnerListingsView({ context }) {
           </div>
         ))}
       </div>
+      {ownerListings.length === 0 && (
+        <div className="card dashboard-empty dashboard-empty--cta" style={{ marginTop: 12 }}>
+          <div className="dashboard-empty-copy">
+            <b>No listings yet</b>
+            <small>Post your first building or apartment to set pricing and connect with agents.</small>
+          </div>
+          <button className="btn btn-primary" type="button" onClick={() => openListingEditor()}>+ Add your first listing</button>
+        </div>
+      )}
     </div>;
   
 }
 
 export function OwnerFinancialsView({ context }) {
-  const { AGENTS, CAL_START, GUESTS, INBOX_THREADS, RESERVATIONS, activeThreadGuest, agentById, agentListings, agentOwners, currentAgent, currentGuestClient, currentOwner, currentRole, dayIndex, fmtDate, go, guestById, listingById, listings, notices, openGuest, openGuestThread, openListing, openListingEditor, openReservation, ownerAgents, ownerById, ownerLabel, ownerListings, ownerReservations, receivedNoticesForAgent, sendOwnerNotice, setActiveThreadGuest } = context;
-  
+  const { fmtDate, listingById, ownerListings, ownerReservations } = context;
+  const sorted = ownerReservations.slice().sort((a, b) => a.in.localeCompare(b.in));
+  const emptyCurrency = ownerListings?.[0] ? listingCurrency(ownerListings[0]) : NEW_LISTING_CURRENCY;
+  const currencyOfStay = (r) => reservationCurrency(r, listingById(r.listing));
+  const grossByCur = sumByCurrency(sorted, (r) => r.paid, currencyOfStay);
+  const feeByCur = sumByCurrency(sorted, (r) => Math.round(r.paid * 0.15), currencyOfStay);
+  const collectedNetByCur = sumByCurrency(sorted.filter((r) => r.paidStatus === 'Paid'), (r) => r.paid - Math.round(r.paid * 0.15), currencyOfStay);
+  const pendingNetByCur = sumByCurrency(sorted.filter((r) => r.paidStatus !== 'Paid'), (r) => r.paid - Math.round(r.paid * 0.15), currencyOfStay);
 
     return <div className="view active">
       <div className="page-head"><div><h1 className="page-title">Financials</h1><div className="page-sub">Statements for your properties — the same reservation ledger your agent works from, filtered to you and locked to view-only.</div></div></div>
-      <div className="card" role="region" aria-label="Financial statements" tabIndex={0}>
+      <div className="cal-summary-bar" aria-label="Payout summary">
+        <div className="cal-summary-stat"><small>Gross bookings</small><strong className="mono">{formatTotals(grossByCur, emptyCurrency)}</strong></div>
+        <div className="cal-summary-stat"><small>Management fees (15%)</small><strong className="mono">{formatTotals(feeByCur, emptyCurrency)}</strong></div>
+        <div className="cal-summary-stat"><small>Net collected</small><strong className="mono" style={{ color: 'var(--success)' }}>{formatTotals(collectedNetByCur, emptyCurrency)}</strong></div>
+        <div className="cal-summary-stat"><small>Pending payout</small><strong className="mono" style={{ color: 'var(--warning)' }}>{formatTotals(pendingNetByCur, emptyCurrency)}</strong></div>
+      </div>
+      <div className="card desktop-table-wrap" role="region" aria-label="Financial statements" tabIndex={0}>
         <table>
           <thead><tr><th>Reservation</th><th>Property</th><th>Dates</th><th>Gross</th><th>Management fee (15%)</th><th>Net payout</th><th>Status</th></tr></thead>
           <tbody>
-            {ownerReservations.slice().sort((a, b) => a.in.localeCompare(b.in)).map((r) => {
+            {sorted.map((r) => {
               const l = listingById(r.listing);
               const cur = reservationCurrency(r, l);
               const fee = Math.round(r.paid * 0.15);
@@ -313,7 +342,7 @@ export function OwnerFinancialsView({ context }) {
               return (
                 <tr key={r.id}>
                   <td className="mono">{r.id}</td>
-                  <td>{l.name}</td>
+                  <td>{l?.name || 'Listing'}</td>
                   <td>{fmtDate(r.in)} → {fmtDate(r.out)}</td>
                   <td className="mono">{formatMoney(r.paid, cur)}</td>
                   <td className="mono">{formatMoney(fee, cur)}</td>
@@ -322,8 +351,40 @@ export function OwnerFinancialsView({ context }) {
                 </tr>
               );
             })}
+            {sorted.length === 0 && <tr><td colSpan={7} className="readonly-note">No payout statements yet.</td></tr>}
           </tbody>
         </table>
+      </div>
+      <div className="mobile-card-list" aria-label="Financial statements list">
+        {sorted.map((r) => {
+          const l = listingById(r.listing);
+          const cur = reservationCurrency(r, l);
+          const fee = Math.round(r.paid * 0.15);
+          const net = r.paid - fee;
+          return (
+            <article className="card mobile-record-card" key={`mf-${r.id}`}>
+              <div className="mobile-record-head">
+                <span className="mono mobile-record-id">{r.id}</span>
+                <span className={`pill ${r.paidStatus === 'Paid' ? 'pill-confirmed' : 'pill-pending'}`}>{r.paidStatus}</span>
+              </div>
+              <div className="mobile-record-title">{l?.name || 'Listing'}</div>
+              <div className="mobile-record-meta">{fmtDate(r.in)} → {fmtDate(r.out)}</div>
+              <div className="mobile-record-grid mobile-record-grid--3">
+                <div><small>Gross</small><strong className="mono">{formatMoney(r.paid, cur)}</strong></div>
+                <div><small>Fee</small><strong className="mono">{formatMoney(fee, cur)}</strong></div>
+                <div style={{ textAlign: 'right' }}><small>Net</small><strong className="mono">{formatMoney(net, cur)}</strong></div>
+              </div>
+            </article>
+          );
+        })}
+        {sorted.length === 0 && (
+          <div className="card dashboard-empty">
+            <div className="dashboard-empty-copy">
+              <b>No statements yet</b>
+              <small>Confirmed stays and payouts will appear here automatically.</small>
+            </div>
+          </div>
+        )}
       </div>
     </div>;
   
