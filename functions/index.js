@@ -646,7 +646,7 @@ exports.getSharedCatalogue = onCall(async (request) => {
     throw new HttpsError('not-found', 'This catalogue link is no longer available.');
   }
 
-  const { creatorRole, profileId } = share.data();
+  const { creatorUid, creatorRole, profileId } = share.data();
   if (!['agent', 'owner'].includes(creatorRole) || typeof profileId !== 'string') {
     throw new HttpsError('failed-precondition', 'This catalogue link is no longer available.');
   }
@@ -654,6 +654,44 @@ exports.getSharedCatalogue = onCall(async (request) => {
   const listings = await db.collection('listings')
     .where(listingField, '==', profileId)
     .get();
+
+  let sharer = {
+    role: creatorRole,
+    name: creatorRole === 'owner' ? 'Property Owner' : 'Property Agent',
+    headline: '',
+    location: '',
+    bio: '',
+    photoURL: '',
+  };
+  let hasNamedSharer = false;
+  if (typeof creatorUid === 'string' && creatorUid) {
+    try {
+      const publicDoc = await db.collection('publicProfiles').doc(creatorUid).get();
+      if (publicDoc.exists) {
+        const data = publicDoc.data() || {};
+        const clean = (value, max) => (typeof value === 'string' ? value.trim().slice(0, max) : '');
+        const rawPhoto = typeof data.photoURL === 'string' ? data.photoURL : '';
+        const safePhoto = /^data:image\/(jpeg|png|webp);base64,/i.test(rawPhoto) && rawPhoto.length <= 65000
+          ? rawPhoto
+          : !/^data:/i.test(rawPhoto) && /^https?:\/\//i.test(rawPhoto)
+            ? rawPhoto.slice(0, 600)
+            : '';
+        const resolvedName = clean(data.name, 120);
+        hasNamedSharer = Boolean(resolvedName);
+        sharer = {
+          role: creatorRole,
+          name: resolvedName || sharer.name,
+          headline: clean(data.headline || data.serviceAreas, 160),
+          location: clean(data.location, 120),
+          bio: clean(data.bio, 360),
+          photoURL: safePhoto,
+        };
+      }
+    } catch (profileError) {
+      console.warn('Could not load shared catalogue sharer profile', profileError);
+    }
+  }
+
   const publishedListings = listings.docs
     .map((listing) => ({ id: listing.id, ...listing.data() }))
     .filter((listing) => listing.published !== false)
@@ -680,8 +718,9 @@ exports.getSharedCatalogue = onCall(async (request) => {
     }));
 
   return {
-    title: 'Shared stays',
+    title: hasNamedSharer ? `${sharer.name}’s stays` : 'Shared stays',
     subtitle: 'Browse this property catalogue and save places for later.',
+    sharer,
     listings: publishedListings,
   };
 });

@@ -1,16 +1,17 @@
 import { useEffect, useState } from 'react';
 import Icon from './Icon';
 
-function useIsMobileViewport() {
+export function useIsMobileViewport(maxWidth = 760) {
+  const query = `(max-width: ${maxWidth}px)`;
   const [isMobile, setIsMobile] = useState(() => (
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      ? window.matchMedia('(max-width: 760px)').matches
+      ? window.matchMedia(query).matches
       : false
   ));
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined;
-    const mq = window.matchMedia('(max-width: 760px)');
+    const mq = window.matchMedia(query);
     const onChange = (event) => setIsMobile(event.matches);
     setIsMobile(mq.matches);
     if (mq.addEventListener) {
@@ -19,7 +20,7 @@ function useIsMobileViewport() {
     }
     mq.addListener?.(onChange);
     return () => mq.removeListener?.(onChange);
-  }, []);
+  }, [query]);
 
   return isMobile;
 }

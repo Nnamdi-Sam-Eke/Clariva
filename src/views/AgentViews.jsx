@@ -6,8 +6,10 @@ import { AgentNoticesView } from './NoticeViews';
 import { AgentOwnerHubView } from './ConnectionViews';
 import ProfileAvatar from '../components/ProfileAvatar';
 import CatalogueShareButton from '../components/CatalogueShareButton';
+import { useIsMobileViewport } from '../components/BottomNav';
 
 export function ReservationsView({ context, canDecide = true }) {
+  const isMobile = useIsMobileViewport(680);
   const {
     roleReservations = context.RESERVATIONS,
     fmtDate,
@@ -46,6 +48,7 @@ export function ReservationsView({ context, canDecide = true }) {
         <div className="page-head">
           <div><h1 className="page-title">Reservations</h1><div className="page-sub">{canDecide ? 'Upcoming and in-flight stays across your listings.' : 'Reservation activity for your properties; your agent manages decisions.'}{pendingCount > 0 && canDecide ? ` ${pendingCount} booking request${pendingCount === 1 ? '' : 's'} need${pendingCount === 1 ? 's' : ''} your decision.` : ''}</div></div>
         </div>
+        {!isMobile ? (
         <div className="card table-card desktop-table-wrap">
           <table>
             <thead>
@@ -105,6 +108,7 @@ export function ReservationsView({ context, canDecide = true }) {
             </tbody>
           </table>
         </div>
+        ) : (
         <div className="mobile-card-list" aria-label="Reservations list">
           {reservations.map((r) => {
             const g = guestById(r.guest);
@@ -169,6 +173,7 @@ export function ReservationsView({ context, canDecide = true }) {
             </div>
           )}
         </div>
+        )}
       </div>
     );
   
@@ -221,12 +226,14 @@ export function ListingsView({ context }) {
 }
 
 export function GuestsView({ context }) {
+  const isMobile = useIsMobileViewport(680);
   const { AGENTS, CAL_START, GUESTS, INBOX_THREADS, RESERVATIONS, activeThreadGuest, agentById, agentListings, agentOwners, currentAgent, currentGuestClient, currentOwner, currentRole, dayIndex, fmtDate, go, guestById, listingById, listings, notices, openGuest, openGuestThread, openListing, openListingEditor, openReservation, ownerAgents, ownerById, ownerLabel, ownerListings, ownerReservations, receivedNoticesForAgent, sendOwnerNotice, setActiveThreadGuest } = context;
   
 
     return (
       <div className="view active">
         <div className="page-head"><div><h1 className="page-title">Guests</h1><div className="page-sub">Familiar names, travel patterns and record of stays.</div></div></div>
+        {!isMobile ? (
         <div className="card table-card desktop-table-wrap">
           <table>
             <thead><tr><th>Guest</th><th>Status</th><th>Stays</th><th>Current booking</th><th>Contact</th></tr></thead>
@@ -251,6 +258,7 @@ export function GuestsView({ context }) {
             </tbody>
           </table>
         </div>
+        ) : (
         <div className="mobile-card-list" aria-label="Guests list">
           {GUESTS.map((g) => {
             const current = RESERVATIONS.find((r) => r.guest === g.id && new Date(`${r.out}T00:00:00`) >= CAL_START);
@@ -286,6 +294,7 @@ export function GuestsView({ context }) {
             </div>
           )}
         </div>
+        )}
       </div>
     );
   

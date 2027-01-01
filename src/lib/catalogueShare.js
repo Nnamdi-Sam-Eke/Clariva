@@ -51,15 +51,50 @@ export function ensureShare(shares, { creatorRole, profileId }, listings, now = 
   return { shares: [...shares, { token, creatorRole, profileId, createdAt: now }], token };
 }
 
+const cleanText = (value, max) => (typeof value === 'string' ? value.trim().slice(0, max) : '');
+
+/** Public-only sharer summary — never exposes email, phone, or private account data. */
+export function sanitizeSharer(creatorRole, profile) {
+  if (!profile || typeof profile !== 'object') {
+    return {
+      role: creatorRole === 'owner' ? 'owner' : 'agent',
+      name: creatorRole === 'owner' ? 'Property Owner' : 'Property Agent',
+      headline: '',
+      location: '',
+      bio: '',
+      photoURL: '',
+    };
+  }
+  const role = creatorRole === 'owner' ? 'owner' : 'agent';
+  const rawPhoto = typeof profile.photoURL === 'string' ? profile.photoURL : '';
+  const safePhoto = /^data:image\/(jpeg|png|webp);base64,/i.test(rawPhoto) && rawPhoto.length <= 65000
+    ? rawPhoto
+    : !/^data:/i.test(rawPhoto) && /^https?:\/\//i.test(rawPhoto)
+      ? rawPhoto.slice(0, 600)
+      : '';
+  return {
+    role,
+    name: cleanText(profile.name, 120) || (role === 'owner' ? 'Property Owner' : 'Property Agent'),
+    headline: cleanText(profile.headline || profile.specialty || profile.serviceAreas, 160),
+    location: cleanText(profile.location, 120),
+    bio: cleanText(profile.bio, 360),
+    photoURL: safePhoto,
+  };
+}
+
 /** The catalogue a link shows right now, or { error }. */
-export function resolveShare(shares, token, listings) {
+export function resolveShare(shares, token, listings, getSharerProfile = null) {
   if (typeof token !== 'string' || !TOKEN_PATTERN.test(token)) return { error: 'This catalogue link is invalid.' };
   const share = shares.find((item) => item.token === token);
   if (!share) return { error: 'This catalogue link is not available on this device.' };
+  const profile = typeof getSharerProfile === 'function' ? getSharerProfile(share) : null;
+  const sharer = sanitizeSharer(share.creatorRole, profile);
+  const title = profile?.name ? `${sharer.name}’s stays` : 'Shared stays';
   return {
     catalogue: {
-      title: 'Shared stays',
+      title,
       subtitle: 'Browse this property catalogue and save places for later.',
+      sharer,
       listings: scopeListings(share, listings).map(publicListing),
     },
   };

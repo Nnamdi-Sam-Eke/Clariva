@@ -2560,17 +2560,123 @@ body[data-role="field"] .field-view { max-width: 1080px; }
 .shared-catalogue-page {
   width: min(100% - 32px, 1280px);
   margin: 0 auto;
-  padding: 20px 0 36px;
+  padding: 20px 0 40px;
 }
 .shared-catalogue-header {
   display: flex;
-  align-items: baseline;
-  gap: 12px;
-  margin-bottom: 20px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 16px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--line);
 }
-.shared-catalogue-header strong { font-size: 22px; }
-.shared-catalogue-header span,
-.shared-catalogue-saved { color: var(--ink-faint); }
+.shared-catalogue-brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+.shared-catalogue-brand-text {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.shared-catalogue-brand-text strong { font-size: 20px; letter-spacing: -0.02em; }
+.shared-catalogue-brand-text span,
+.shared-catalogue-saved { color: var(--ink-faint); font-size: 13px; }
+.shared-catalogue-auth-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.shared-catalogue-sharer {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 20px 22px;
+  margin-bottom: 22px;
+}
+.shared-catalogue-sharer-avatar {
+  width: 64px;
+  height: 64px;
+  font-size: 22px;
+  flex-shrink: 0;
+}
+.shared-catalogue-sharer-body {
+  min-width: 0;
+  flex: 1;
+}
+.shared-catalogue-sharer-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--ink-faint);
+  margin-bottom: 4px;
+}
+.shared-catalogue-role-tag {
+  color: var(--accent);
+  font-weight: 600;
+}
+.shared-catalogue-dot { opacity: 0.55; }
+.shared-catalogue-sharer-name {
+  margin: 0;
+  font-size: clamp(20px, 3vw, 26px);
+  line-height: 1.18;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+.shared-catalogue-sharer-headline {
+  margin: 4px 0 0;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink-soft);
+}
+.shared-catalogue-sharer-bio {
+  margin: 6px 0 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--ink-faint);
+  max-width: 68ch;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.shared-catalogue-cta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 20px 22px;
+  margin-top: 28px;
+}
+.shared-catalogue-cta-copy strong {
+  display: block;
+  font-size: 16px;
+  color: var(--ink);
+  margin-bottom: 4px;
+}
+.shared-catalogue-cta-copy p {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--ink-soft);
+}
+@media (max-width: 640px) {
+  .shared-catalogue-page { width: min(100% - 24px, 1280px); padding: 14px 0 32px; }
+  .shared-catalogue-header { flex-wrap: wrap; gap: 12px; }
+  .shared-catalogue-brand-text strong { font-size: 18px; }
+  .shared-catalogue-brand-text span { font-size: 12px; }
+  .shared-catalogue-auth-actions { width: 100%; }
+  .shared-catalogue-auth-actions .btn { flex: 1; justify-content: center; }
+  .shared-catalogue-sharer { flex-direction: column; align-items: flex-start; gap: 12px; padding: 16px; }
+  .shared-catalogue-cta { flex-direction: column; align-items: stretch; padding: 16px; }
+}
 
 /* ——— Property photos on owner / agent listing cards (Airbnb-style image, same card) ——— */
 .listing-photo.photo-card {

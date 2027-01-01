@@ -111,6 +111,28 @@ export function markRead(list, recipient, id = null, now = new Date().toISOStrin
   ));
 }
 
+const VIEW_NOTIFICATION_ALIASES = {
+  'owner-onsite-chat': ['owner-onsite-chat', 'owner-messages'],
+  'owner-messages': ['owner-messages', 'owner-onsite-chat'],
+  'client-notifications': ['client-notifications', 'client-booking'],
+};
+
+/** Marks unread notifications belonging to a recipient as read when they open the matching page. */
+export function markReadForView(list, recipient, view, now = new Date().toISOString()) {
+  if (!recipient?.role || !recipient?.id || !view || view === 'notifications') return list;
+  const matchViews = new Set(VIEW_NOTIFICATION_ALIASES[view] || [view]);
+  let changed = false;
+  const next = list.map((item) => {
+    if (item.recipientRole !== recipient.role || item.recipientId !== recipient.id || item.readAt) return item;
+    const matchesView = Boolean(item.view && matchViews.has(item.view));
+    const matchesClientBookings = view === 'client-notifications' && item.category === 'bookings';
+    if (!matchesView && !matchesClientBookings) return item;
+    changed = true;
+    return { ...item, readAt: now };
+  });
+  return changed ? next : list;
+}
+
 export const clearRead = (list, recipient) => list.filter((item) => !(
   item.recipientRole === recipient.role && item.recipientId === recipient.id && item.readAt
 ));

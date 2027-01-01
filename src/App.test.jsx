@@ -501,7 +501,6 @@ describe('Clariva app workflows', () => {
     await user.click(screen.getByRole('button', { name: /Notifications/ }));
     expect(screen.getByRole('heading', { name: /Notifications/ })).toBeTruthy();
     expect(screen.getByText(/was accepted/i)).toBeTruthy();
-    await user.click(screen.getByRole('button', { name: 'Mark as read' }));
     await waitFor(() => {
       const updatedNotifications = JSON.parse(window.localStorage.getItem('clariva.client-notifications.v1'));
       expect(updatedNotifications[0].read).toBe(true);
@@ -537,7 +536,7 @@ describe('Clariva app workflows', () => {
       guest: 'G1',
       /* dynamic id */
       status: 'rejected',
-      read: false,
+      read: true,
     });
     await user.click(screen.getByRole('button', { name: 'Explore Stays' }));
     await user.click(screen.getByRole('button', { name: 'Villa Lagos', exact: true }));
@@ -712,7 +711,7 @@ describe('Clariva app workflows', () => {
     expect(JSON.parse(window.localStorage.getItem('clariva.client-notifications.v1'))[0]).toMatchObject({
       guest: 'G1',
       status: 'date-change-rejected',
-      read: false,
+      read: true,
     });
   }, 15000);
 

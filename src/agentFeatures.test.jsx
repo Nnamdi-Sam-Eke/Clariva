@@ -32,8 +32,17 @@ describe('Catalogue link', () => {
     window.history.pushState({}, '', `/?catalogue=${token}`);
     render(<App />);
     expect(await screen.findByText('Shared property catalogue')).toBeTruthy();
+    const sharerCard = screen.getByRole('region', { name: 'Shared by Sam Adeyemi' });
+    expect(within(sharerCard).getByText('Property Agent')).toBeTruthy();
+    expect(within(sharerCard).getByText(/published stays?/i)).toBeTruthy();
     expect(await screen.findByText('Villa Lagos')).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/TOP-SECRET-WIFI|Gate code 9999/);
+
+    // Visitor can jump straight to Clariva sign up / sign in.
+    const header = screen.getByRole('banner');
+    expect(within(header).getByRole('button', { name: 'Sign in' })).toBeTruthy();
+    await user.click(within(header).getByRole('button', { name: 'Sign up' }));
+    await waitFor(() => expect(window.location.search).toBe(''));
   });
 
   it('lets an owner share too, showing only that owner’s stays', async () => {
@@ -47,6 +56,8 @@ describe('Catalogue link', () => {
     cleanup();
     window.history.pushState({}, '', `/?catalogue=${token}`);
     render(<App />);
+    const ownerCard = await screen.findByRole('region', { name: 'Shared by Adaeze Nwosu' });
+    expect(within(ownerCard).getByText('Property Owner')).toBeTruthy();
     expect(await screen.findByText('Villa Lagos')).toBeTruthy();
     expect(screen.queryByText('Apartment 4')).toBeNull();
   });

@@ -62,11 +62,10 @@ describe('Notifications', () => {
     await waitFor(() => expect(store('clariva.notifications.v1').filter((n) => n.title === 'Booking request accepted').map((n) => n.recipientRole).sort()).toEqual(['client', 'owner']));
 
     await role(user, 'Client');
-    expect(bell().getAttribute('aria-label')).toBe('Notification center, 1 unread');
+    // Client lands on My Stays (client-booking), which automatically marks the booking notification as read.
+    await waitFor(() => expect(bell().getAttribute('aria-label')).toBe('Notification center'));
     await user.click(bell());
     expect(await screen.findByText('Booking request accepted')).toBeTruthy();
-    await user.click(screen.getByRole('button', { name: 'Mark all as read' }));
-    await waitFor(() => expect(bell().getAttribute('aria-label')).toBe('Notification center'));
     await user.click(screen.getByRole('button', { name: 'Clear read' }));
     await waitFor(() => expect(screen.getByText(/Nothing yet/)).toBeTruthy());
   });
@@ -156,5 +155,45 @@ describe('Notifications', () => {
     expect(store('clariva.notifications.v1')[0]).toMatchObject({ recipientRole: 'agent', recipientId: 'A1', view: 'inbox' });
     await role(user, 'Agent');
     expect(bell().getAttribute('aria-label')).toBe('Notification center, 1 unread');
+  });
+
+  it('automatically marks matching notifications as read across roles when opening that page', async () => {
+    const now = new Date().toISOString();
+    window.localStorage.setItem('clariva.notifications.v1', JSON.stringify([
+      { id: 'NT-A1', recipientRole: 'agent', recipientId: 'A1', category: 'messages', title: 'Guest ping', body: '', view: 'inbox', createdAt: now, readAt: null },
+      { id: 'NT-A2', recipientRole: 'agent', recipientId: 'A1', category: 'bookings', title: 'New request', body: '', view: 'reservations', createdAt: now, readAt: null },
+      { id: 'NT-O1', recipientRole: 'owner', recipientId: 'O1', category: 'messages', title: 'On-site reply', body: '', view: 'owner-messages', createdAt: now, readAt: null },
+      { id: 'NT-F1', recipientRole: 'field', recipientId: 'F1', category: 'tasks', title: 'Turnover job', body: '', view: 'field-today', createdAt: now, readAt: null },
+      { id: 'NT-C1', recipientRole: 'client', recipientId: 'G1', category: 'messages', title: 'Host reply', body: '', view: 'client-messages', createdAt: now, readAt: null },
+    ]));
+    const user = userEvent.setup();
+    render(<App />);
+
+    // Opening Agent Inbox marks only the inbox notification read, keeping reservations unread.
+    expect(bell().getAttribute('aria-label')).toBe('Notification center, 2 unread');
+    await user.click(screen.getByRole('button', { name: /^Inbox/ }));
+    await waitFor(() => expect(bell().getAttribute('aria-label')).toBe('Notification center, 1 unread'));
+    expect(store('clariva.notifications.v1').find((n) => n.id === 'NT-A1').readAt).toBeTruthy();
+    expect(store('clariva.notifications.v1').find((n) => n.id === 'NT-A2').readAt).toBeNull();
+
+    // Opening Reservations clears the remaining agent notification.
+    await user.click(screen.getByRole('button', { name: /^Reservations/ }));
+    await waitFor(() => expect(bell().getAttribute('aria-label')).toBe('Notification center'));
+
+    // Owner opening On-site chat clears aliased owner-messages notifications.
+    await role(user, 'Owner');
+    expect(bell().getAttribute('aria-label')).toBe('Notification center, 1 unread');
+    await user.click(screen.getByRole('button', { name: /^On-site chat/ }));
+    await waitFor(() => expect(bell().getAttribute('aria-label')).toBe('Notification center'));
+
+    // Field role lands directly on field-today, clearing field-today notifications.
+    await role(user, 'On-site');
+    await waitFor(() => expect(store('clariva.notifications.v1').find((n) => n.id === 'NT-F1').readAt).toBeTruthy());
+
+    // Client opening Messages clears client-messages notifications.
+    await role(user, 'Client');
+    expect(bell().getAttribute('aria-label')).toBe('Notification center, 1 unread');
+    await user.click(screen.getByRole('button', { name: /^Messages/ }));
+    await waitFor(() => expect(bell().getAttribute('aria-label')).toBe('Notification center'));
   });
 });

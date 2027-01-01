@@ -46,7 +46,7 @@ import {
   applyOffer, changeStatus, isLive, isOfferArray, partnerSnapshot, readPartnerSettings, requestOffer, respondToOffer, setMarkup,
 } from './lib/partner';
 import {
-  addNotifications, clearRead, isNotificationArray, isPrefsMap, markRead, recipientKey, resolvePrefs, unreadCount,
+  addNotifications, clearRead, isNotificationArray, isPrefsMap, markRead, markReadForView, recipientKey, resolvePrefs, unreadCount,
 } from './lib/notifications';
 import {
   isAgentReviewArray, removeReview, saveReply, saveReview,
@@ -286,10 +286,11 @@ function App() {
     const page = new URLSearchParams(window.location.search).get('page');
     return page === 'terms' || page === 'privacy' ? page : null;
   }, []);
-  const sharedCatalogueToken = useMemo(
+  const [sharedCatalogueToken, setSharedCatalogueToken] = useState(
     () => new URLSearchParams(window.location.search).get('catalogue'),
-    [],
   );
+  const [authStartMode, setAuthStartMode] = useState('signin');
+  const [authNotice, setAuthNotice] = useState('');
   const [currentRole, setCurrentRole] = useState(INITIAL_ROLE);
   const [currentOwner, setCurrentOwner] = useState('O1');
   const [currentGuestClient, setCurrentGuestClient] = useState('G1');
@@ -681,10 +682,6 @@ function App() {
     cloudReady: workspaceReady,
     cloudSyncError,
   } = workspaceData;
-  const localSharedCatalogue = useMemo(
-    () => (hasLocalShare ? resolveShare(catalogueShares, sharedCatalogueToken, listings).catalogue || null : null),
-    [catalogueShares, hasLocalShare, listings, sharedCatalogueToken],
-  );
   const [cloudUserProfile, setCloudUserProfile] = useState(null);
   useEffect(() => {
     if (!cloudWorkspaceEnabled || !authSession?.user?.uid) {
@@ -1166,6 +1163,17 @@ function App() {
   }, [cloudAgents, currentAgent, directoryEnabled, profileForPerson, signedInPerson, subagents]);
 
   const agentByIdFull = useCallback((id) => allAgents.find((a) => a.id === id) || agentById(id) || signedInPerson('agent', id) || undefined, [allAgents, signedInPerson]);
+  const localSharedCatalogue = useMemo(
+    () => (hasLocalShare
+      ? resolveShare(
+        catalogueShares,
+        sharedCatalogueToken,
+        listings,
+        (share) => (share.creatorRole === 'owner' ? ownerByIdFull(share.profileId) : agentByIdFull(share.profileId)),
+      ).catalogue || null
+      : null),
+    [agentByIdFull, catalogueShares, hasLocalShare, listings, ownerByIdFull, sharedCatalogueToken],
+  );
   // Agents connected to the signed-in owner: an accepted request, or already managing a listing.
   const ownerAgents = useMemo(() => {
     const ids = connectedAgentIds(currentOwner, { links: agentLinks, listings });
@@ -4011,6 +4019,37 @@ function App() {
   const clearReadNotifications = () => setNotifications((previous) => clearRead(previous, me));
   const unreadNotifications = unreadCount(notifications, me);
 
+  // Opening a page automatically marks unread notifications pointing to that page as read across every role.
+  useEffect(() => {
+    if (!activeView || !me.role || !me.id) return;
+    setNotifications((previous) => markReadForView(previous, me, activeView));
+    if (activeView === 'client-notifications' && currentRole === 'client' && currentGuestClient) {
+      setClientNotifications((previous) => {
+        let changed = false;
+        const next = previous.map((item) => {
+          if (item.guest !== currentGuestClient || item.read) return item;
+          changed = true;
+          return { ...item, read: true };
+        });
+        return changed ? next : previous;
+      });
+    }
+    if (activeView === 'agent-notices' && currentRole === 'agent' && currentAgent) {
+      const unreadIds = new Set(receivedNoticesForAgent.filter((notice) => !notice.readByAgent).map((notice) => notice.id));
+      if (unreadIds.size > 0) {
+        setNotices((previous) => {
+          let changed = false;
+          const next = previous.map((notice) => {
+            if (!unreadIds.has(notice.id) || notice.readByAgent) return notice;
+            changed = true;
+            return { ...notice, readByAgent: true };
+          });
+          return changed ? next : previous;
+        });
+      }
+    }
+  }, [activeView, me.role, me.id, currentRole, currentGuestClient, currentAgent, notifications, receivedNoticesForAgent]);
+
   // Browser alerts: only for new, unread notifications of the person using this tab, and only when the tab is in the background.
   const seenNotificationsRef = useRef(null);
   useEffect(() => {
@@ -4676,6 +4715,16 @@ if (activeView === 'client-calendar') return <CalendarView mode="client" listing
 
   // Auth gate — show login until signed in or user chooses demo/offline
   if (legalPage) return <LegalPage kind={legalPage} homeHref={window.location.pathname} />;
+  const openAuthFromCatalogue = (mode = 'signin') => {
+    setAuthStartMode(mode === 'signup' ? 'signup' : 'signin');
+    setAuthNotice('Sign in or create a Clariva account to book stays, message hosts, or manage your properties.');
+    const nextUrl = new URL(window.location.href);
+    nextUrl.searchParams.delete('catalogue');
+    const cleanPath = `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`;
+    window.history.replaceState({}, '', cleanPath || '/');
+    setSharedCatalogueToken(null);
+    setDemoMode(false);
+  };
   if (sharedCatalogueToken) {
     return (
       <SharedCataloguePage
@@ -4685,6 +4734,8 @@ if (activeView === 'client-calendar') return <CalendarView mode="client" listing
         bookmarks={bookmarks}
         toggleBookmark={toggleBookmark}
         isBookmarked={isBookmarked}
+        onSignIn={() => openAuthFromCatalogue('signin')}
+        onSignUp={() => openAuthFromCatalogue('signup')}
       />
     );
   }
@@ -4746,8 +4797,15 @@ if (activeView === 'client-calendar') return <CalendarView mode="client" listing
   if (!isTestEnv && !demoMode && !authSession) {
     return (
       <AuthScreen
-        onAuthenticated={acceptSession}
+        key={authStartMode}
+        startMode={authStartMode}
+        notice={authNotice}
+        onAuthenticated={(session) => {
+          setAuthNotice('');
+          acceptSession(session);
+        }}
         onContinueDemo={() => {
+          setAuthNotice('');
           setDemoMode(true);
           setAuthSession(false);
         }}

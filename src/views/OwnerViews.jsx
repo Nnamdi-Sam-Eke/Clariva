@@ -6,6 +6,7 @@ import { OwnerAgentDirectoryView, OwnerHoldRequestsView } from './ConnectionView
 import ProfileAvatar from '../components/ProfileAvatar';
 import CatalogueShareButton from '../components/CatalogueShareButton';
 import { ReservationsView } from './AgentViews';
+import { useIsMobileViewport } from '../components/BottomNav';
 import {
   NEW_LISTING_CURRENCY, formatMoney, formatRate, formatTotals, listingCurrency, reservationCurrency, sumByCurrency,
 } from '../lib/money';
@@ -313,6 +314,7 @@ export function OwnerListingsView({ context }) {
 }
 
 export function OwnerFinancialsView({ context }) {
+  const isMobile = useIsMobileViewport(680);
   const { fmtDate, listingById, ownerListings, ownerReservations } = context;
   const sorted = ownerReservations.slice().sort((a, b) => a.in.localeCompare(b.in));
   const emptyCurrency = ownerListings?.[0] ? listingCurrency(ownerListings[0]) : NEW_LISTING_CURRENCY;
@@ -330,6 +332,7 @@ export function OwnerFinancialsView({ context }) {
         <div className="cal-summary-stat"><small>Net collected</small><strong className="mono" style={{ color: 'var(--success)' }}>{formatTotals(collectedNetByCur, emptyCurrency)}</strong></div>
         <div className="cal-summary-stat"><small>Pending payout</small><strong className="mono" style={{ color: 'var(--warning)' }}>{formatTotals(pendingNetByCur, emptyCurrency)}</strong></div>
       </div>
+      {!isMobile ? (
       <div className="card desktop-table-wrap" role="region" aria-label="Financial statements" tabIndex={0}>
         <table>
           <thead><tr><th>Reservation</th><th>Property</th><th>Dates</th><th>Gross</th><th>Management fee (15%)</th><th>Net payout</th><th>Status</th></tr></thead>
@@ -355,6 +358,7 @@ export function OwnerFinancialsView({ context }) {
           </tbody>
         </table>
       </div>
+      ) : (
       <div className="mobile-card-list" aria-label="Financial statements list">
         {sorted.map((r) => {
           const l = listingById(r.listing);
@@ -386,6 +390,7 @@ export function OwnerFinancialsView({ context }) {
           </div>
         )}
       </div>
+      )}
     </div>;
   
 }
