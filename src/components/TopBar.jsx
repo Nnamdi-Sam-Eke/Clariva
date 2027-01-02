@@ -277,6 +277,17 @@ export default function TopBar({
                   <span className="avatar-menu-role">{brandLabel}</span>
                 </div>
                 <div className="avatar-menu-divider" />
+                {isOperatingAsSubagent && returnToOwnerPortal && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="avatar-menu-item"
+                    onClick={() => { setMenuOpen(false); returnToOwnerPortal(); }}
+                  >
+                    <Icon name="chevronLeft" />
+                    <span>Return to Owner portal</span>
+                  </button>
+                )}
                 {canOpenProfile && (
                   <button
                     type="button"

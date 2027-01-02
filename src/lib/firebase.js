@@ -1,10 +1,8 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
-import { getStorage } from 'firebase/storage';
-import { getFunctions } from 'firebase/functions';
 
-// Clariva Firebase project (web app)
+// Clariva Firebase project (web app — 100% Spark free plan: Auth + Firestore only)
 const firebaseConfig = {
   apiKey: 'AIzaSyANEsP49yOWOJJ8Q2z2SFQcjYGunTlPkeA',
   authDomain: 'clariva-35369.firebaseapp.com',
@@ -18,6 +16,4 @@ const app = initializeApp(firebaseConfig);
 
 export const auth = getAuth(app);
 export const db = getFirestore(app);
-export const storage = getStorage(app);
-export const functions = getFunctions(app);
 export default app;

@@ -1290,4 +1290,50 @@ describe('Clariva app workflows', () => {
     });
     expect(screen.getByRole('button', { name: 'Operate as Subagent' })).toBeTruthy();
   }, 15000);
+
+  it('keeps the same sub-agent ID and supports repeated Owner <-> Sub-agent round-trips with updated details', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    // Owner -> Sub-agent (first time)
+    await user.click(screen.getByRole('button', { name: 'Owner', exact: true }));
+    await user.click(screen.getByRole('button', { name: 'Operate as Subagent' }));
+    let modal = await screen.findByRole('dialog', { name: /Operate as Subagent/i });
+    await user.click(within(modal).getByRole('button', { name: /Activate Subagent|Switch to Subagent/i }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Return to Owner portal' })).toBeTruthy());
+    const firstId = JSON.parse(window.localStorage.getItem('clariva.subagents.v1') || '[]')[0]?.id;
+    expect(firstId).toBeTruthy();
+
+    // Sub-agent -> Owner
+    await user.click(screen.getByRole('button', { name: 'Return to Owner portal' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Operate as Subagent' })).toBeTruthy());
+
+    // Owner -> Sub-agent (choose Create new Subagent details; should update display name in place without orphaning ID)
+    await user.click(screen.getByRole('button', { name: 'Operate as Subagent' }));
+    modal = await screen.findByRole('dialog', { name: /Operate as Subagent/i });
+    await user.click(within(modal).getByRole('radio', { name: /Create new Subagent details/i }));
+    const nameInput = within(modal).getByPlaceholderText(/Adaeze|Subagent name/i);
+    await user.clear(nameInput);
+    await user.type(nameInput, 'Adaeze Co-host');
+    await user.click(within(modal).getByRole('button', { name: /Activate Subagent|Switch to Subagent/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Return to Owner portal' })).toBeTruthy();
+      expect(screen.getByText(/Good morning, Adaeze/i)).toBeTruthy();
+    });
+    const updated = JSON.parse(window.localStorage.getItem('clariva.subagents.v1') || '[]');
+    expect(updated.length).toBe(1);
+    expect(updated[0].id).toBe(firstId);
+    expect(updated[0].name).toBe('Adaeze Co-host');
+
+    // Sub-agent -> Owner -> reopen modal shows updated name -> switch back again
+    await user.click(screen.getByRole('button', { name: 'Return to Owner portal' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Operate as Subagent' })).toBeTruthy());
+    await user.click(screen.getByRole('button', { name: 'Operate as Subagent' }));
+    modal = await screen.findByRole('dialog', { name: /Operate as Subagent/i });
+    expect(within(modal).getByText(/Continue as “Adaeze Co-host”/i)).toBeTruthy();
+    await user.click(within(modal).getByRole('button', { name: 'Switch to Subagent' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Return to Owner portal' })).toBeTruthy());
+  }, 15000);
 });
+

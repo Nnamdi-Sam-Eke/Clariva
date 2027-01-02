@@ -145,6 +145,7 @@ import {
   deliverScheduledMessage,
   watchScheduledMessages,
 } from './lib/firestoreApi';
+import { resolveCloudQueryScope, resolveOwnerSubagent } from './lib/cloudRoleScope';
 import {
   findDueDeliveries,
   isScheduledArray,
@@ -539,6 +540,9 @@ function App() {
     try { window.localStorage.setItem('clariva.sidebar-collapsed', String(isSidebarCollapsed)); } catch { /* ignore */ }
   }, [isSidebarCollapsed]);
   const signedInRoleForSave = authSession?.profile?.role === 'subagent' ? 'agent' : authSession?.profile?.role;
+  const signedInOwnerProfileId = signedInRoleForSave === 'owner'
+    ? (authSession?.profile?.ownerProfileId || authSession?.user?.uid || '')
+    : '';
   const cloudWorkspaceEnabled = !demoMode && Boolean(authSession?.user?.uid);
   const cloudProfileId = currentRole === 'agent'
     ? authSession?.profile?.agentProfileId || authSession?.user?.uid
@@ -547,6 +551,17 @@ function App() {
       : currentRole === 'client'
         ? authSession?.profile?.guestProfileId || authSession?.user?.uid
         : authSession?.profile?.fieldProfileId || authSession?.user?.uid;
+  const {
+    isOwnerSessionInSubagentMode,
+    dataRole: cloudDataRole,
+    dataProfileId: cloudDataProfileId,
+  } = resolveCloudQueryScope({
+    cloudWorkspaceEnabled,
+    signedInRole: signedInRoleForSave,
+    signedInOwnerProfileId,
+    currentRole,
+    cloudProfileId,
+  });
   const bookmarkAccountUid = cloudWorkspaceEnabled
     && currentRole === 'client'
     && authSession?.profile?.role === 'client'
@@ -633,8 +648,8 @@ function App() {
   }, [hasLocalShare, sharedCatalogueToken]);
   const cloudTaskSyncEnabled = !demoMode
     && Boolean(authSession?.user?.uid)
-    && authSession?.profile?.role === currentRole
-    && ['owner', 'field'].includes(currentRole);
+    && authSession?.profile?.role === cloudDataRole
+    && ['owner', 'field'].includes(cloudDataRole);
   const handleWorkspaceError = useCallback((error) => {
     setStatusMessage(error.message || 'Workspace changes could not be saved.');
   }, []);
@@ -649,11 +664,11 @@ function App() {
     let active = true;
     setTaskSyncError('');
     setOwnerTasks([]);
-    if (currentRole === 'owner') setTaskAssignees([]);
+    if (cloudDataRole === 'owner') setTaskAssignees([]);
     const stopTasks = watchOwnerTasks({
-      role: currentRole,
+      role: cloudDataRole,
       uid: authSession.user.uid,
-      profileId: cloudProfileId,
+      profileId: cloudDataProfileId,
       onChange: setOwnerTasks,
       onError: (error) => {
         console.error('Owner task sync failed', error);
@@ -661,7 +676,7 @@ function App() {
         handleWorkspaceError(error);
       },
     });
-    const stopNotifications = currentRole === 'field'
+    const stopNotifications = cloudDataRole === 'field'
       ? watchTaskNotifications({
         uid: authSession.user.uid,
         onChange: setTaskNotifications,
@@ -677,11 +692,11 @@ function App() {
       stopTasks();
       stopNotifications();
     };
-  }, [authSession?.user?.uid, cloudProfileId, cloudTaskSyncEnabled, currentRole, demoMode, handleWorkspaceError]);
+  }, [authSession?.user?.uid, cloudDataProfileId, cloudDataRole, cloudTaskSyncEnabled, demoMode, handleWorkspaceError]);
   const workspaceData = useWorkspaceData({
     cloudEnabled: cloudWorkspaceEnabled,
-    role: currentRole,
-    profileId: cloudProfileId,
+    role: cloudDataRole,
+    profileId: cloudDataProfileId,
     uid: authSession?.user?.uid,
     onCloudError: handleWorkspaceError,
   });
@@ -718,13 +733,13 @@ function App() {
     isProfileRecordMap,
   );
   // Owner-agent links, date holds and notices. Signed in they live in Firestore, and each person reads only their own.
-  const partyScopes = currentRole === 'owner'
-    ? [[['ownerId', '==', cloudProfileId]]]
-    : currentRole === 'agent' ? [[['agentId', '==', cloudProfileId]]] : [];
-  const noticeScopes = currentRole === 'owner'
-    ? [[['ownerId', '==', cloudProfileId]]]
-    : currentRole === 'agent'
-      ? [[['agentId', '==', cloudProfileId]], [['fromAgentId', '==', cloudProfileId]]]
+  const partyScopes = cloudDataRole === 'owner'
+    ? [[['ownerId', '==', cloudDataProfileId]]]
+    : cloudDataRole === 'agent' ? [[['agentId', '==', cloudDataProfileId]]] : [];
+  const noticeScopes = cloudDataRole === 'owner'
+    ? [[['ownerId', '==', cloudDataProfileId]]]
+    : cloudDataRole === 'agent'
+      ? [[['agentId', '==', cloudDataProfileId]], [['fromAgentId', '==', cloudDataProfileId]]]
       : [];
   const [notices, setNotices, noticesStorageError] = useSyncedCollection('clariva.notices.v1', NOTICES, isNoticeArray, {
     enabled: cloudWorkspaceEnabled, adapter: cloudAdapter, collection: 'notices', scopes: noticeScopes,
@@ -744,7 +759,7 @@ function App() {
   }, [signedInUid]);
   const [cloudAgents, setCloudAgents] = useState([]);
   const [cloudOwners, setCloudOwners] = useState([]);
-  const directoryEnabled = cloudWorkspaceEnabled && (currentRole === 'owner' || currentRole === 'agent');
+  const directoryEnabled = cloudWorkspaceEnabled && (cloudDataRole === 'owner' || cloudDataRole === 'agent');
   useEffect(() => {
     if (!directoryEnabled) {
       setCloudAgents([]);
@@ -784,22 +799,22 @@ function App() {
   );
   const reviewScopes = useMemo(() => {
     if (!cloudWorkspaceEnabled) return [];
-    if (currentRole === 'owner' && cloudProfileId) return [[['ownerId', '==', cloudProfileId]]];
-    if (currentRole === 'agent' && cloudProfileId) return [[['agentId', '==', cloudProfileId]]];
-    if (currentRole === 'client') {
+    if (cloudDataRole === 'owner' && cloudDataProfileId) return [[['ownerId', '==', cloudDataProfileId]]];
+    if (cloudDataRole === 'agent' && cloudDataProfileId) return [[['agentId', '==', cloudDataProfileId]]];
+    if (cloudDataRole === 'client') {
       const scopes = [[['published', '==', true]]];
-      if (cloudProfileId) scopes.push([['guest', '==', cloudProfileId]]);
+      if (cloudDataProfileId) scopes.push([['guest', '==', cloudDataProfileId]]);
       return scopes;
     }
     return [];
-  }, [cloudProfileId, cloudWorkspaceEnabled, currentRole]);
+  }, [cloudDataProfileId, cloudDataRole, cloudWorkspaceEnabled]);
   const reviewResponseScopes = useMemo(() => {
     if (!cloudWorkspaceEnabled) return [];
-    if (currentRole === 'owner' && cloudProfileId) return [[['ownerId', '==', cloudProfileId]]];
-    if (currentRole === 'agent' && cloudProfileId) return [[['agentId', '==', cloudProfileId]]];
-    if (currentRole === 'client') return [[['published', '==', true]]];
+    if (cloudDataRole === 'owner' && cloudDataProfileId) return [[['ownerId', '==', cloudDataProfileId]]];
+    if (cloudDataRole === 'agent' && cloudDataProfileId) return [[['agentId', '==', cloudDataProfileId]]];
+    if (cloudDataRole === 'client') return [[['published', '==', true]]];
     return [];
-  }, [cloudProfileId, cloudWorkspaceEnabled, currentRole]);
+  }, [cloudDataProfileId, cloudDataRole, cloudWorkspaceEnabled]);
   const [reviews, setReviews, reviewsStorageError] = useSyncedCollection('clariva.reviews.v1', [], isReviewArray, {
     enabled: cloudWorkspaceEnabled, adapter: cloudAdapter, collection: 'reviews', scopes: reviewScopes,
   });
@@ -812,40 +827,40 @@ function App() {
   const [localMaintenanceBlocks, setLocalMaintenanceBlocks, localMaintenanceStorageError] = usePersistentState('clariva.maintenance-blocks.v1', MAINTENANCE_BLOCKS_SEED, isMaintenanceBlockArray);
   const [inviteToken, setInviteToken] = useState(() => new URLSearchParams(window.location.search).get('invite'));
   // Partner offers: an owner and agent read their own, and guests read the live ones so they can browse partner listings.
-  const [partnerOffers, setPartnerOffers] = useSyncedCollection('clariva.partner-offers.v1', [], isOfferArray, {
+  const [partnerOffers, setPartnerOffers, partnerOffersStorageError] = useSyncedCollection('clariva.partner-offers.v1', [], isOfferArray, {
     enabled: cloudWorkspaceEnabled,
     adapter: cloudAdapter,
     collection: 'partnerOffers',
-    scopes: currentRole === 'owner' ? [[['ownerId', '==', cloudProfileId]]]
-      : currentRole === 'agent' ? [[['agentId', '==', cloudProfileId]]]
-        : currentRole === 'client' ? [[['status', '==', 'active']]] : [],
+    scopes: cloudDataRole === 'owner' ? [[['ownerId', '==', cloudDataProfileId]]]
+      : cloudDataRole === 'agent' ? [[['agentId', '==', cloudDataProfileId]]]
+        : cloudDataRole === 'client' ? [[['status', '==', 'active']]] : [],
   });
-  const [notifications, setNotifications] = useSyncedCollection('clariva.notifications.v1', [], isNotificationArray, {
+  const [notifications, setNotifications, notificationsStorageError] = useSyncedCollection('clariva.notifications.v1', [], isNotificationArray, {
     enabled: cloudWorkspaceEnabled,
     adapter: cloudAdapter,
     collection: 'notifications',
-    scopes: cloudProfileId ? [[['recipientRole', '==', currentRole], ['recipientId', '==', cloudProfileId]]] : [],
+    scopes: cloudDataProfileId ? [[['recipientRole', '==', cloudDataRole], ['recipientId', '==', cloudDataProfileId]]] : [],
   });
   const [notifPrefsMap, setNotifPrefsMap] = useSyncedUserSetting('clariva.notif-prefs.v2', {}, isPrefsMap, {
     enabled: cloudWorkspaceEnabled, adapter: cloudAdapter, uid: authSession?.user?.uid, field: 'notifPrefsMap',
   });
   const directoryAgentIds = useMemo(
-    () => (cloudWorkspaceEnabled && (currentRole === 'owner' || currentRole === 'agent')
-      ? [...new Set([...cloudAgents.map((agent) => agent.id), ...(currentRole === 'agent' && cloudProfileId ? [cloudProfileId] : [])])].slice(0, 30)
+    () => (cloudWorkspaceEnabled && (cloudDataRole === 'owner' || cloudDataRole === 'agent')
+      ? [...new Set([...cloudAgents.map((agent) => agent.id), ...(cloudDataRole === 'agent' && cloudDataProfileId ? [cloudDataProfileId] : [])])].slice(0, 30)
       : []),
-    [cloudAgents, cloudProfileId, cloudWorkspaceEnabled, currentRole],
+    [cloudAgents, cloudDataProfileId, cloudDataRole, cloudWorkspaceEnabled],
   );
   const agentReviewScopes = useMemo(() => {
     if (!cloudWorkspaceEnabled) return [];
-    if (currentRole === 'owner') {
-      const scopes = [[['ownerId', '==', cloudProfileId]]];
+    if (cloudDataRole === 'owner') {
+      const scopes = [[['ownerId', '==', cloudDataProfileId]]];
       if (directoryAgentIds.length > 0) scopes.push([['agentId', 'in', directoryAgentIds]]);
       return scopes;
     }
-    if (currentRole === 'agent') return [[['agentId', '==', cloudProfileId]]];
+    if (cloudDataRole === 'agent') return [[['agentId', '==', cloudDataProfileId]]];
     return [];
-  }, [cloudProfileId, cloudWorkspaceEnabled, currentRole, directoryAgentIds]);
-  const [agentReviews, setAgentReviews] = useSyncedCollection('clariva.agent-reviews.v1', [], isAgentReviewArray, {
+  }, [cloudDataProfileId, cloudDataRole, cloudWorkspaceEnabled, directoryAgentIds]);
+  const [agentReviews, setAgentReviews, agentReviewsStorageError] = useSyncedCollection('clariva.agent-reviews.v1', [], isAgentReviewArray, {
     enabled: cloudWorkspaceEnabled, adapter: cloudAdapter, collection: 'agentReviews', scopes: agentReviewScopes,
   });
   const [agentSettings, setAgentSettings] = useSyncedUserSetting('clariva.agent-settings.v1', {}, isSettingsMap, {
@@ -853,20 +868,20 @@ function App() {
   });
   // Field-worker invites and team links. Signed in they live in Firestore: an owner or agent reads the ones they
   // made, and a worker reads the links that put them on a team. (The role is part of the query so the rules can verify it.)
-  const isPrincipal = currentRole === 'owner' || currentRole === 'agent';
-  const [invites, setInvites] = useSyncedCollection('clariva.invites.v1', [], isInviteArray, {
+  const isPrincipal = cloudDataRole === 'owner' || cloudDataRole === 'agent';
+  const [invites, setInvites, invitesStorageError] = useSyncedCollection('clariva.invites.v1', [], isInviteArray, {
     enabled: cloudWorkspaceEnabled,
     adapter: cloudAdapter,
     collection: 'invites',
-    scopes: isPrincipal ? [[['inviterRole', '==', currentRole], ['inviterId', '==', cloudProfileId]]] : [],
+    scopes: isPrincipal ? [[['inviterRole', '==', cloudDataRole], ['inviterId', '==', cloudDataProfileId]]] : [],
   });
-  const [fieldLinks, setFieldLinks] = useSyncedCollection('clariva.field-links.v1', [], isFieldLinkArray, {
+  const [fieldLinks, setFieldLinks, fieldLinksStorageError] = useSyncedCollection('clariva.field-links.v1', [], isFieldLinkArray, {
     enabled: cloudWorkspaceEnabled,
     adapter: cloudAdapter,
     collection: 'fieldLinks',
     scopes: isPrincipal
-      ? [[['principalRole', '==', currentRole], ['principalId', '==', cloudProfileId]]]
-      : currentRole === 'field' ? [[['staffId', '==', cloudProfileId]]] : [],
+      ? [[['principalRole', '==', cloudDataRole], ['principalId', '==', cloudDataProfileId]]]
+      : cloudDataRole === 'field' ? [[['staffId', '==', cloudDataProfileId]]] : [],
   });
   // What the "Getting started" guide remembers for each person: hidden or not, pages opened, and the share link being made.
   const [guideMap, setGuideMap] = useSyncedUserSetting('clariva.guide.v1', {}, isGuideMap, {
@@ -888,11 +903,11 @@ function App() {
   // judges every booking against them). The properties to load: yours if you run them, otherwise every listing you can browse.
   const calendarListingIds = useMemo(() => {
     if (!cloudWorkspaceEnabled) return [];
-    if (currentRole === 'owner') return listings.filter((listing) => listing.ownerId === cloudProfileId).map((listing) => listing.id);
-    if (currentRole === 'agent') return listings.filter((listing) => listing.agentId === cloudProfileId).map((listing) => listing.id);
-    if (currentRole === 'client') return listings.filter((listing) => listing.published !== false).map((listing) => listing.id).slice(0, 100);
+    if (cloudDataRole === 'owner') return listings.filter((listing) => listing.ownerId === cloudDataProfileId).map((listing) => listing.id);
+    if (cloudDataRole === 'agent') return listings.filter((listing) => listing.agentId === cloudDataProfileId).map((listing) => listing.id);
+    if (cloudDataRole === 'client') return listings.filter((listing) => listing.published !== false).map((listing) => listing.id).slice(0, 100);
     return [];
-  }, [cloudProfileId, cloudWorkspaceEnabled, currentRole, listings]);
+  }, [cloudDataProfileId, cloudDataRole, cloudWorkspaceEnabled, listings]);
   const serverCalendars = useServerCalendars({ enabled: cloudWorkspaceEnabled, api: calendarApi, listingIds: calendarListingIds });
   const dayRules = cloudWorkspaceEnabled ? serverCalendars.dayRules : localDayRules;
   const setDayRules = cloudWorkspaceEnabled ? serverCalendars.setDayRules : setLocalDayRules;
@@ -901,20 +916,32 @@ function App() {
   const setMaintenanceBlocks = cloudWorkspaceEnabled ? serverCalendars.setMaintenanceBlocks : setLocalMaintenanceBlocks;
   const maintenanceStorageError = cloudWorkspaceEnabled ? '' : localMaintenanceStorageError;
   const auditScopes = useMemo(() => {
-    if (!cloudWorkspaceEnabled || !cloudProfileId) return [];
-    const scopes = [[['actorRole', '==', currentRole], ['actorId', '==', cloudProfileId]]];
-    if (currentRole === 'owner') scopes.push([['ownerId', '==', cloudProfileId]]);
-    if (currentRole === 'agent') scopes.push([['agentId', '==', cloudProfileId]]);
+    if (!cloudWorkspaceEnabled || !cloudDataProfileId) return [];
+    const scopes = [[['actorRole', '==', cloudDataRole], ['actorId', '==', cloudDataProfileId]]];
+    if (cloudDataRole === 'owner') scopes.push([['ownerId', '==', cloudDataProfileId]]);
+    if (cloudDataRole === 'agent') scopes.push([['agentId', '==', cloudDataProfileId]]);
     return scopes;
-  }, [cloudProfileId, cloudWorkspaceEnabled, currentRole]);
+  }, [cloudDataProfileId, cloudDataRole, cloudWorkspaceEnabled]);
   const [auditHistory, setAuditHistory, auditStorageError] = useSyncedCollection('clariva.audit-history.v1', [], isAuditArray, {
     enabled: cloudWorkspaceEnabled, adapter: cloudAdapter, collection: 'auditHistory', scopes: auditScopes,
   });
   // Subagents created by owners. Stored as agent-shaped records with isSubagent + linkedOwnerId.
-  const [subagents, setSubagents, _subagentsError] = usePersistentState(
+  const isSubagentArray = (value) => Array.isArray(value) && value.every((s) => s && typeof s.id === 'string' && typeof s.name === 'string');
+  const subagentScopes = useMemo(() => (
+    cloudWorkspaceEnabled && cloudDataRole === 'owner' && cloudDataProfileId
+      ? [[['linkedOwnerId', '==', cloudDataProfileId]]]
+      : []
+  ), [cloudDataProfileId, cloudDataRole, cloudWorkspaceEnabled]);
+  const [subagents, setSubagents, _subagentsError] = useSyncedCollection(
     'clariva.subagents.v1',
     [],
-    (value) => Array.isArray(value) && value.every((s) => s && typeof s.id === 'string' && typeof s.name === 'string'),
+    isSubagentArray,
+    {
+      enabled: cloudWorkspaceEnabled,
+      adapter: cloudAdapter,
+      collection: 'subagents',
+      scopes: subagentScopes,
+    },
   );
   const [conversations, setConversations, conversationsStorageError] = usePersistentState(
     'clariva.conversations.v1',
@@ -948,8 +975,8 @@ function App() {
     : authSession?.profile?.guestProfileId || authSession?.user?.uid;
   const cloudOnsiteChatEnabled = !demoMode
     && Boolean(authSession?.user?.uid)
-    && ['owner', 'field'].includes(currentRole)
-    && signedInRole === currentRole;
+    && ['owner', 'field'].includes(cloudDataRole)
+    && signedInRole === cloudDataRole;
 
   useEffect(() => {
     if (!cloudChatEnabled) {
@@ -987,9 +1014,9 @@ function App() {
     setOwnerOnsiteSyncing(true);
     setOwnerOnsiteSyncError('');
     return watchOwnerOnsiteThreads({
-      role: currentRole,
+      role: cloudDataRole,
       uid: authSession.user.uid,
-      profileId: cloudProfileId,
+      profileId: cloudDataProfileId,
       onChange: (threads) => {
         setOwnerOnsiteThreads(threads);
         setOwnerOnsiteSyncing(false);
@@ -1000,7 +1027,7 @@ function App() {
         setOwnerOnsiteSyncing(false);
       },
     });
-  }, [authSession, cloudOnsiteChatEnabled, cloudProfileId, currentRole]);
+  }, [authSession, cloudDataProfileId, cloudDataRole, cloudOnsiteChatEnabled]);
 
   useEffect(() => {
     if (cloudOnsiteChatEnabled) return;
@@ -1145,10 +1172,10 @@ function App() {
   const fieldStaffLookup = useCallback((id) => linkedStaff.find((staff) => staff.id === id) || fieldStaffById(id) || extraStaff.find((staff) => staff.id === id), [extraStaff, linkedStaff]);
   // Owners assign jobs to workers on their own team only.
   useEffect(() => {
-    if (cloudWorkspaceEnabled && currentRole === 'owner') {
+    if (cloudWorkspaceEnabled && cloudDataRole === 'owner') {
       setTaskAssignees(linkedStaff.filter((staff) => fieldLinks.some((link) => link.staffId === staff.id && link.principalRole === 'owner')));
     }
-  }, [cloudWorkspaceEnabled, currentRole, fieldLinks, linkedStaff]);
+  }, [cloudDataRole, cloudWorkspaceEnabled, fieldLinks, linkedStaff]);
   const fieldStaffByIdFull = useCallback((id) => {
     const staff = fieldStaffLookup(id);
     return staff ? profileForPerson('field', id, staff) : (
@@ -1304,45 +1331,79 @@ function App() {
   const isOperatingAsSubagent = currentRole === 'agent' && Boolean(currentAgentRecord?.isSubagent);
 
   const activateSubagent = useCallback(({ useExistingDetails = true, name, email } = {}) => {
-    const owner = ownerById(currentOwner);
+    const ownerId = (cloudWorkspaceEnabled && signedInRoleForSave === 'owner' && signedInOwnerProfileId)
+      ? signedInOwnerProfileId
+      : currentOwner;
+    const owner = ownerByIdFull(ownerId)
+      || ownerById(ownerId)
+      || (cloudWorkspaceEnabled && signedInRoleForSave === 'owner'
+        ? (cloudUserProfile || authSession?.profile || { id: ownerId, name: authSession?.user?.displayName || 'Owner' })
+        : null);
     if (!owner) return null;
 
-    // Reuse an existing subagent linked to this owner when possible
-    const existing = (subagents || []).find((s) => s.linkedOwnerId === currentOwner);
+    const ownerDisplayName = owner.name || owner.displayName || authSession?.user?.displayName || 'Owner';
+    const existing = resolveOwnerSubagent(subagents, ownerId);
+    const nowIso = new Date().toISOString();
+
     if (existing && useExistingDetails) {
       setCurrentAgent(existing.id);
       setCurrentRole('agent');
+      setDrawerStack([]);
+      setProfileTarget(null);
+      setIsSidebarOpen(false);
       setActiveView('dashboard');
       setStatusMessage(`Now operating as Sub-agent (${existing.name}). You have full agent capabilities.`);
       return existing;
     }
 
-    const displayName = (name && name.trim()) || owner.name;
-    const newId = `SA-${currentOwner}-${Date.now().toString(36)}`;
-    const record = {
-      id: newId,
-      name: displayName,
-      role: 'Sub-agent',
-      isSubagent: true,
-      linkedOwnerId: currentOwner,
-      email: email || null,
-      createdAt: new Date().toISOString(),
-    };
-    setSubagents((prev) => [...(prev || []), record]);
-    setCurrentAgent(newId);
+    const displayName = (name && name.trim()) || ownerDisplayName;
+    const record = existing
+      ? {
+        ...existing,
+        name: displayName,
+        role: 'Sub-agent',
+        isSubagent: true,
+        linkedOwnerId: ownerId,
+        email: email === undefined ? (existing.email || null) : (email || null),
+        updatedAt: nowIso,
+      }
+      : {
+        id: `SA-${ownerId}-${Date.now().toString(36)}`,
+        name: displayName,
+        role: 'Sub-agent',
+        isSubagent: true,
+        linkedOwnerId: ownerId,
+        email: email || null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+    setSubagents((prev) => {
+      const list = Array.isArray(prev) ? prev : [];
+      if (existing) return list.map((item) => (item.id === record.id ? record : item));
+      return [...list, record];
+    });
+    setCurrentAgent(record.id);
     setCurrentRole('agent');
+    setDrawerStack([]);
+    setProfileTarget(null);
+    setIsSidebarOpen(false);
     setActiveView('dashboard');
-    setStatusMessage(`Sub-agent profile created. You are now operating as ${displayName} with full agent capabilities.`);
+    setStatusMessage(existing
+      ? `Sub-agent details updated. Now operating as ${displayName} with full agent capabilities.`
+      : `Sub-agent profile created. You are now operating as ${displayName} with full agent capabilities.`);
     return record;
-  }, [currentOwner, subagents, setSubagents, setCurrentAgent, setCurrentRole, setActiveView, setStatusMessage]);
+  }, [authSession, cloudUserProfile, cloudWorkspaceEnabled, currentOwner, ownerByIdFull, setActiveView, setCurrentAgent, setCurrentRole, setDrawerStack, setIsSidebarOpen, setProfileTarget, setStatusMessage, setSubagents, signedInOwnerProfileId, signedInRoleForSave, subagents]);
 
   const returnToOwnerPortal = useCallback(() => {
-    const linkedOwnerId = currentAgentRecord?.linkedOwnerId || currentOwner;
+    const linkedOwnerId = currentAgentRecord?.linkedOwnerId || signedInOwnerProfileId || currentOwner;
     if (linkedOwnerId) setCurrentOwner(linkedOwnerId);
     setCurrentRole('owner');
+    setDrawerStack([]);
+    setProfileTarget(null);
+    setIsSidebarOpen(false);
     setActiveView('owner-dashboard');
     setStatusMessage('Returned to Owner portal.');
-  }, [currentAgentRecord, currentOwner, setCurrentOwner, setCurrentRole, setActiveView, setStatusMessage]);
+  }, [currentAgentRecord, currentOwner, setActiveView, setCurrentOwner, setCurrentRole, setDrawerStack, setIsSidebarOpen, setProfileTarget, setStatusMessage, signedInOwnerProfileId]);
 
   // Every agent (sub-agents included) MANAGES only the listings assigned to them. They can also
   // READ every listing of an owner they are connected to; that is what powers auto updates.
@@ -1550,6 +1611,7 @@ function App() {
   const setRole = (role) => {
     setCurrentRole(role);
     setDrawerStack([]);
+    setProfileTarget(null);
     setIsSidebarOpen(false);
     const nextView = role === 'agent'
       ? 'dashboard'
@@ -3256,16 +3318,21 @@ function App() {
 
   // ——— Agent directory: manage requests ———
   const ensureOwnSubagent = () => {
-    const existing = (subagents || []).find((item) => item.linkedOwnerId === currentOwner);
+    const ownerId = (cloudWorkspaceEnabled && signedInRoleForSave === 'owner' && signedInOwnerProfileId)
+      ? signedInOwnerProfileId
+      : currentOwner;
+    const existing = resolveOwnerSubagent(subagents, ownerId);
     if (existing) return existing;
+    const nowIso = new Date().toISOString();
     const record = {
-      id: `SA-${currentOwner}-${Date.now().toString(36)}`,
-      name: ownerByIdFull(currentOwner)?.name || 'My sub-agent',
+      id: `SA-${ownerId}-${Date.now().toString(36)}`,
+      name: ownerByIdFull(ownerId)?.name || 'My sub-agent',
       role: 'Sub-agent',
       isSubagent: true,
-      linkedOwnerId: currentOwner,
+      linkedOwnerId: ownerId,
       email: null,
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
+      updatedAt: nowIso,
     };
     setSubagents((prev) => [...(prev || []), record]);
     return record;
@@ -4782,17 +4849,17 @@ function App() {
   // ——— Automatic & scheduled messages (Owners, Agents, Sub-agents) ———
   useEffect(() => {
     if (!cloudWorkspaceEnabled || !authSession?.user?.uid) return undefined;
-    if (!['owner', 'agent', 'subagent'].includes(currentRole)) return undefined;
-    const profileId = currentRole === 'owner' ? currentOwner : currentAgent;
+    if (!['owner', 'agent', 'subagent'].includes(cloudDataRole)) return undefined;
+    const profileId = cloudDataRole === 'owner' ? (cloudDataProfileId || currentOwner) : currentAgent;
     const unsub = watchScheduledMessages({
-      role: currentRole,
+      role: cloudDataRole,
       uid: authSession.user.uid,
       profileId,
       onChange: (rows) => setScheduledMessages(rows),
       onError: (err) => console.warn('Scheduled messages sync warning:', err?.code || err?.message),
     });
     return unsub;
-  }, [authSession?.user?.uid, cloudWorkspaceEnabled, currentAgent, currentOwner, currentRole, setScheduledMessages]);
+  }, [authSession?.user?.uid, cloudDataProfileId, cloudDataRole, cloudWorkspaceEnabled, currentAgent, currentOwner, setScheduledMessages]);
 
   const runningScheduledRef = useRef(false);
 
@@ -5038,7 +5105,9 @@ function App() {
       id: draft.id || `SCH-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       createdByUid: existing?.createdByUid || authSession?.user?.uid || '',
       senderRole: existing?.senderRole || (isOperatingAsSubagent ? 'subagent' : currentRole),
-      ownerId: currentRole === 'owner' ? currentOwner : (existing?.ownerId || listingById(draft.listingId)?.ownerId || ''),
+      ownerId: (currentRole === 'owner' || isOwnerSessionInSubagentMode)
+        ? (isOwnerSessionInSubagentMode ? signedInOwnerProfileId : currentOwner)
+        : (existing?.ownerId || listingById(draft.listingId)?.ownerId || ''),
       agentId: currentRole === 'agent' ? currentAgent : (existing?.agentId || listingById(draft.listingId)?.agentId || ''),
       status: existing?.status === 'paused' ? 'paused' : 'active',
       sentKeys: existing?.sentKeys || [],

@@ -67,18 +67,20 @@ export function OwnerDashboardView({ context }) {
   const pending = sumByCurrency(ownerReservations.filter((r) => r.paidStatus !== 'Paid'), (r) => r.paid, currencyOfStay);
   const confirmedStays = ownerReservations.filter((reservation) => reservation.status === 'confirmed').length;
   const openTasks = ownerTasks.filter((task) => task.ownerId === currentOwner && !task.done).length;
-  const existingSubagent = (subagents || []).find((s) => s.linkedOwnerId === currentOwner);
+  const matchingSubagents = (subagents || []).filter((s) => s && s.linkedOwnerId === currentOwner);
+  const existingSubagent = matchingSubagents.length
+    ? [...matchingSubagents].sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')))[0]
+    : null;
 
   const handleActivate = () => {
-    if (mode === 'existing') {
-      activateSubagent?.({ useExistingDetails: true });
-    } else {
-      activateSubagent?.({
+    const result = mode === 'existing'
+      ? activateSubagent?.({ useExistingDetails: true })
+      : activateSubagent?.({
         useExistingDetails: false,
-        name: newName.trim() || owner?.name,
+        name: newName.trim() || owner?.name || 'Sub-agent',
         email: newEmail.trim() || null,
       });
-    }
+    if (!result) return;
     setShowSubagentModal(false);
     setNewName('');
     setNewEmail('');
@@ -89,7 +91,7 @@ export function OwnerDashboardView({ context }) {
       <div className="dashboard-hero owner-dashboard-hero">
         <div className="greeting">
           <div className="dashboard-eyebrow">Owner overview</div>
-          <h1>Good morning, {owner?.name.split(' ')[0]}</h1>
+          <h1>Good morning, {owner?.name?.split(' ')[0] || 'there'}</h1>
           <div className="date">Here's how your portfolio is performing — statements are pulled straight from your agent's ledger.</div>
         </div>
         <div className="quick-actions">
@@ -113,7 +115,8 @@ export function OwnerDashboardView({ context }) {
             type="button"
             onClick={() => {
               setMode(existingSubagent ? 'existing' : 'new');
-              setNewName(owner?.name || '');
+              setNewName(existingSubagent?.name || owner?.name || '');
+              setNewEmail(existingSubagent?.email || '');
               setShowSubagentModal(true);
             }}
           >
@@ -188,6 +191,7 @@ export function OwnerDashboardView({ context }) {
             display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 80,
           }}
           onClick={(e) => { if (e.target === e.currentTarget) setShowSubagentModal(false); }}
+          onKeyDown={(e) => { if (e.key === 'Escape') setShowSubagentModal(false); }}
         >
           <div
             className="card"
@@ -213,7 +217,7 @@ export function OwnerDashboardView({ context }) {
                   <div className="readonly-note">
                     {existingSubagent
                       ? `Continue as “${existingSubagent.name}”`
-                      : `Create Sub-agent profile as “${owner?.name}”`}
+                      : `Create Sub-agent profile as “${owner?.name || 'Owner'}”`}
                   </div>
                 </span>
               </label>

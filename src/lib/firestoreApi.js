@@ -13,9 +13,7 @@ import {
   onSnapshot,
   runTransaction,
 } from 'firebase/firestore';
-import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
-import { httpsCallable } from 'firebase/functions';
-import { auth, db, functions, storage } from './firebase';
+import { db } from './firebase';
 import { COLLECTIONS } from './collections';
 import { shareFor, startPolling, watchMany } from './watchHelpers';
 import {
@@ -31,6 +29,7 @@ import {
   deleteScheduledMessageDirect,
   deliverScheduledMessageDirect,
   getFieldInviteDirect,
+  getFieldWorkspaceDirect,
   getListingCalendarsDirect,
   removeFieldLinkDirect,
   replyToAgentReviewDirect,
@@ -118,52 +117,49 @@ export async function saveGuestBookmarks(uid, listingIds) {
   });
 }
 
+function makeCatalogueToken() {
+  const bytes = new Uint8Array(18);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 export async function createSharedCatalogue(payload = null) {
-  if (payload && typeof payload.token === 'string' && payload.token) {
-    const { token, ...snapshot } = payload;
-    await setDoc(doc(db, 'sharedCatalogues', token), {
-      ...snapshot,
-      updatedAt: new Date().toISOString(),
-    }, { merge: true });
-    return token;
-  }
-  const createCatalogue = httpsCallable(functions, 'createSharedCatalogue');
-  const response = await createCatalogue();
-  if (typeof response.data?.token !== 'string') {
-    throw new Error('The catalogue link could not be created.');
-  }
-  return response.data.token;
+  const token = (payload && typeof payload.token === 'string' && payload.token)
+    ? payload.token
+    : makeCatalogueToken();
+  const snapshot = payload ? { ...payload } : { listings: [] };
+  delete snapshot.token;
+  await setDoc(doc(db, COLLECTIONS.sharedCatalogues, token), {
+    ...snapshot,
+    updatedAt: new Date().toISOString(),
+  }, { merge: true });
+  return token;
 }
 
 export async function getSharedCatalogue(token) {
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{10,128}$/.test(token)) {
     throw new Error('This catalogue link is invalid.');
   }
-  try {
-    const snap = await getDoc(doc(db, 'sharedCatalogues', token));
-    if (snap.exists()) {
-      const data = snap.data();
-      if (Array.isArray(data?.listings)) {
-        return {
-          title: typeof data.title === 'string' ? data.title : 'Shared stays',
-          subtitle: typeof data.subtitle === 'string'
-            ? data.subtitle
-            : 'Browse this property catalogue and save places for later.',
-          sharer: data.sharer || null,
-          listings: data.listings,
-        };
-      }
-    }
-  } catch (readError) {
-    // Fall through to legacy Cloud Function lookup if available.
-    console.warn('Direct shared catalogue read failed, trying legacy function.', readError);
+  const snap = await getDoc(doc(db, COLLECTIONS.sharedCatalogues, token));
+  if (!snap.exists()) {
+    throw new Error('This shared catalogue link was not found or has expired.');
   }
-  const fetchCatalogue = httpsCallable(functions, 'getSharedCatalogue');
-  const response = await fetchCatalogue({ token });
-  if (!Array.isArray(response.data?.listings)) {
+  const data = snap.data();
+  if (!Array.isArray(data?.listings)) {
     throw new Error('The shared catalogue could not be loaded.');
   }
-  return response.data;
+  return {
+    title: typeof data.title === 'string' ? data.title : 'Shared stays',
+    subtitle: typeof data.subtitle === 'string'
+      ? data.subtitle
+      : 'Browse this property catalogue and save places for later.',
+    sharer: data.sharer || null,
+    listings: data.listings,
+  };
 }
 
 export async function findUserByProfileId(role, profileId) {
@@ -214,8 +210,8 @@ export async function deleteListing(listingId) {
   await deleteDoc(doc(db, COLLECTIONS.listings, listingId));
 }
 
-// Field workers may not query listings or stays: the server gives them their teams' homes and the stays there.
-const fieldWorkspace = shareFor(async () => (await httpsCallable(functions, 'getFieldWorkspace')()).data || { listings: [], reservations: [] });
+// Field workers load only their linked teams' homes and PII-scrubbed stays directly from Firestore on Spark.
+const fieldWorkspace = shareFor(() => getFieldWorkspaceDirect());
 
 export function watchWorkspaceListings({ role, profileId, onChange, onError }) {
   if (role === 'field') {
@@ -498,20 +494,6 @@ export async function updateCloudReservation(reservation, previous = {}) {
 export async function decideCloudReservation(reservationId, decision) {
   const data = await decideReservationDirect(reservationId, decision);
   return reservationFromData(data.id, data.reservation);
-}
-
-export async function uploadImage(path, blob, contentType) {
-  if (!auth.currentUser) throw new Error('Sign in before uploading images.');
-  const imageRef = ref(storage, path);
-  const result = await uploadBytes(imageRef, blob, { contentType });
-  return getDownloadURL(result.ref);
-}
-
-export async function uploadDataUrl(path, dataUrl) {
-  const response = await fetch(dataUrl);
-  if (!response.ok) throw new Error('Unable to prepare image for upload.');
-  const blob = await response.blob();
-  return uploadImage(path, blob, blob.type || 'image/jpeg');
 }
 
 // ——— Reservations ———

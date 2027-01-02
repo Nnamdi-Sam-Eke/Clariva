@@ -444,7 +444,8 @@ export async function acceptFieldInviteDirect(token) {
     roleTitle: invite.roleTitle || 'On-site staff',
     createdAt: nowIso(),
   };
-  const linkRef = await addDoc(collection(db, COLLECTIONS.fieldLinks), linkData);
+  const linkId = `${invite.inviterRole}_${invite.inviterId}_${actor.profileId}`;
+  await setDoc(doc(db, COLLECTIONS.fieldLinks, linkId), linkData);
   createBellNotification({
     recipientRole: invite.inviterRole,
     recipientId: invite.inviterId,
@@ -453,7 +454,7 @@ export async function acceptFieldInviteDirect(token) {
     body: invite.roleTitle || 'On-site staff',
     view: invite.inviterRole === 'owner' ? 'owner-field-team' : 'agent-field-team',
   });
-  return { ok: true, linkId: linkRef.id, link: { id: linkRef.id, ...linkData } };
+  return { ok: true, linkId, link: { id: linkId, ...linkData } };
 }
 
 export async function removeFieldLinkDirect(linkId) {
@@ -823,10 +824,117 @@ export async function deliverScheduledMessageDirect({
   throw new Error('Unsupported scheduled message target.');
 }
 
-// ——— Account deletion fallback on Spark ———
+// ——— Field worker direct Spark workspace (replaces getFieldWorkspace Cloud Function) ———
+function scrubReservationForField(id, data = {}) {
+  return {
+    id,
+    listingId: data.listingId || data.listing || '',
+    listing: data.listingId || data.listing || '',
+    ownerId: data.ownerId || '',
+    agentId: data.agentId || '',
+    in: data.in || '',
+    out: data.out || '',
+    status: data.status || 'confirmed',
+    offlineBooking: Boolean(data.offlineBooking),
+    maintenanceBlock: Boolean(data.maintenanceBlock),
+    dayBlock: Boolean(data.dayBlock),
+    tasks: Array.isArray(data.tasks) ? data.tasks : [],
+  };
+}
+
+export async function getFieldWorkspaceDirect(explicitProfileId = '') {
+  const actor = await requireActor();
+  const staffId = explicitProfileId || actor.profileId;
+  if (!staffId) return { listings: [], reservations: [] };
+
+  const linksSnap = await getDocs(
+    query(collection(db, COLLECTIONS.fieldLinks), where('staffId', '==', staffId)),
+  );
+  const links = linksSnap.docs.map((entry) => ({ id: entry.id, ...entry.data() }));
+  const ownerIds = [...new Set(links.filter((l) => l.principalRole === 'owner' && l.principalId).map((l) => l.principalId))];
+  const agentIds = [...new Set(links.filter((l) => (l.principalRole === 'agent' || l.principalRole === 'subagent') && l.principalId).map((l) => l.principalId))];
+
+  if (!ownerIds.length && !agentIds.length) {
+    return { listings: [], reservations: [] };
+  }
+
+  const listingMap = new Map();
+  const reservationMap = new Map();
+  const queries = [
+    ...ownerIds.map((ownerId) => ['ownerId', ownerId]),
+    ...agentIds.map((agentId) => ['agentId', agentId]),
+  ];
+
+  for (const [field, value] of queries) {
+    try {
+      const [listingSnap, staySnap] = await Promise.all([
+        getDocs(query(collection(db, COLLECTIONS.listings), where(field, '==', value))),
+        getDocs(query(collection(db, COLLECTIONS.reservations), where(field, '==', value))),
+      ]);
+      listingSnap.docs.forEach((entry) => {
+        const data = entry.data() || {};
+        listingMap.set(entry.id, {
+          id: entry.id,
+          name: data.name || 'Property',
+          type: data.type || '',
+          ownerId: data.ownerId || '',
+          agentId: data.agentId || '',
+          photos: Array.isArray(data.photos) ? data.photos : [],
+          guestGuide: data.guestGuide || undefined,
+        });
+      });
+      staySnap.docs.forEach((entry) => {
+        reservationMap.set(entry.id, scrubReservationForField(entry.id, entry.data() || {}));
+      });
+    } catch {
+      // Skip any legacy random-ID team link denied by security rules.
+    }
+  }
+
+  return {
+    listings: [...listingMap.values()],
+    reservations: [...reservationMap.values()],
+  };
+}
+
+// ——— Account deletion on Spark (cleans up private settings & handles re-auth error cleanly) ———
 export async function deleteMyAccountDirect() {
   const user = auth.currentUser;
-  if (!user) throw new Error('Sign in before deleting your account.');
-  await deleteUser(user);
+  if (!user?.uid) throw new Error('Sign in before deleting your account.');
+  const uid = user.uid;
+
+  // Best-effort cleanup before deleting Auth so rules still authorize uid().
+  try {
+    await deleteDoc(doc(db, 'userSettings', uid));
+  } catch {
+    // Settings doc may not exist.
+  }
+  try {
+    const profileRef = doc(db, COLLECTIONS.publicProfiles, uid);
+    const snap = await getDoc(profileRef);
+    if (snap.exists()) {
+      const prev = snap.data() || {};
+      await setDoc(profileRef, {
+        role: prev.role || 'client',
+        profileId: prev.profileId || uid,
+        name: 'Deleted user',
+        location: '',
+        bio: '',
+        photoURL: '',
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch {
+    // Public profile may not exist.
+  }
+
+  try {
+    await deleteUser(user);
+  } catch (err) {
+    if (err?.code === 'auth/requires-recent-login') {
+      throw new Error('For security, please sign out, sign back in, and then delete your account.');
+    }
+    throw err;
+  }
   return { ok: true };
 }

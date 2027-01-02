@@ -120,6 +120,17 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/listings/$(listingId)).data.ownerId == expectedOwnerId;
     }
 
+    function isLinkedFieldFor(ownerId, agentId) {
+      return isField() && (
+        (ownerId is string && ownerId != ''
+          && exists(/databases/$(database)/documents/fieldLinks/$(('owner_' + ownerId + '_' + fieldProfileId()))))
+        || (agentId is string && agentId != ''
+          && exists(/databases/$(database)/documents/fieldLinks/$(('agent_' + agentId + '_' + fieldProfileId()))))
+        || (agentId is string && agentId != ''
+          && exists(/databases/$(database)/documents/fieldLinks/$(('subagent_' + agentId + '_' + fieldProfileId()))))
+      );
+    }
+
     function validHoldCreate(data) {
       return data.keys().hasOnly([
           'listingId', 'ownerId', 'agentId', 'in', 'out', 'note',
@@ -263,6 +274,7 @@ service cloud.firestore {
           || (resource.data.get('partnerOpen', false) == true && resource.data.get('published', false) == true)
         ))
         || (isClient() && resource.data.get('published', false) == true)
+        || isLinkedFieldFor(resource.data.get('ownerId', ''), resource.data.get('agentId', ''))
       );
       allow create: if verified() && validListingData(request.resource.data) && (
         (isOwner() && request.resource.data.ownerId == ownerProfileId())
@@ -291,6 +303,7 @@ service cloud.firestore {
           || resource.data.get('partnerAgentId', '') == agentProfileId()
         ))
         || (isClient() && resource.data.guestId == guestProfileId())
+        || isLinkedFieldFor(resource.data.get('ownerId', ''), resource.data.get('agentId', ''))
       );
       allow create: if verified()
         && validDate(request.resource.data['in'])
@@ -658,6 +671,7 @@ service cloud.firestore {
       allow read: if verified() && (
         (isOwner() && resource.data.get('ownerId', '') == ownerProfileId())
         || ((isAgent() || isSubagent()) && resource.data.get('agentId', '') == agentProfileId())
+        || isLinkedFieldFor(resource.data.get('ownerId', ''), resource.data.get('agentId', ''))
       );
       allow create: if verified()
         && request.resource.data.listing is string

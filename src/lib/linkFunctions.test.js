@@ -45,10 +45,11 @@ vi.mock('./sparkDirectApi', () => ({
   saveScheduledMessageDirect: makeDirect('saveScheduledMessage'),
   deleteScheduledMessageDirect: makeDirect('deleteScheduledMessage'),
   deliverScheduledMessageDirect: makeDirect('deliverScheduledMessage'),
+  getFieldWorkspaceDirect: makeDirect('getFieldWorkspace'),
   deleteMyAccountDirect: makeDirect('deleteMyAccount'),
 }));
 vi.mock('./firebase', () => ({
-  auth: {}, db: {}, functions: {}, storage: {},
+  auth: {}, db: {},
 }));
 
 import { cancelAgentLinkCloud, requestAgentManagementCloud, respondToAgentLinkCloud } from './firestoreApi';

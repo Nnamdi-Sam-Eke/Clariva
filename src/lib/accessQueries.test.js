@@ -35,11 +35,18 @@ vi.mock('firebase/firestore', () => ({
   runTransaction: async () => {},
   Timestamp: {},
 }));
-vi.mock('firebase/functions', () => ({
-  httpsCallable: (functions, name) => async (payload) => { fire.calls.push([name, payload]); return fire.callable; },
-}));
+vi.mock('./sparkDirectApi', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    getFieldWorkspaceDirect: async () => {
+      fire.calls.push(['getFieldWorkspaceDirect', undefined]);
+      return fire.callable.data;
+    },
+  };
+});
 vi.mock('./firebase', () => ({
-  auth: {}, db: {}, functions: {}, storage: {},
+  auth: {}, db: {},
 }));
 
 import {
@@ -103,7 +110,7 @@ describe('what each role asks for', () => {
     ]);
   });
 
-  it('asks the server for a field worker’s team instead of reading anything directly', async () => {
+  it('loads a field worker’s team via getFieldWorkspaceDirect and shares one call across both screens', async () => {
     fire.callable = {
       data: {
         listings: [{ id: 'L1', name: 'Garden Flat' }],
@@ -117,7 +124,7 @@ describe('what each role asks for', () => {
     await vi.waitFor(() => expect(listings).toHaveBeenCalled());
     await vi.waitFor(() => expect(stays).toHaveBeenCalled());
     expect(fire.listeners).toHaveLength(0);
-    expect(fire.calls).toEqual([['getFieldWorkspace', undefined]]); // both screens share one call
+    expect(fire.calls).toEqual([['getFieldWorkspaceDirect', undefined]]); // both screens share one call
     expect(listings.mock.calls[0][0]).toEqual([{ id: 'L1', name: 'Garden Flat' }]);
     expect(stays.mock.calls[0][0][0]).toMatchObject({ id: 'R1', listing: 'L1', in: '2030-01-01', status: 'confirmed' });
     stopA();

@@ -78,6 +78,7 @@ export default function CalendarView({
   mode,
   listings,
   reservations = [],
+  maintenanceBlocks = [],
   describeBar,
   onOpenBar,
   startDate,
