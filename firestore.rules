@@ -332,11 +332,14 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // ——— Owner/agent notices (server emits notifications via trigger) ———
+    // ——— Owner/agent/sub-agent notices (direct Spark writes, including scheduled deliveries) ———
     match /notices/{noticeId} {
       allow read: if verified() && (
         (isOwner() && resource.data.ownerId == ownerProfileId())
-        || (isAgent() && resource.data.agentId == agentProfileId() && resource.data.agentId != 'all')
+        || ((isAgent() || isSubagent()) && (
+          resource.data.agentId == agentProfileId()
+          || resource.data.get('fromAgentId', '') == agentProfileId()
+        ) && resource.data.agentId != 'all')
       );
       allow create: if verified()
         && request.resource.data.text is string
@@ -344,11 +347,15 @@ service cloud.firestore {
         && (
           (isOwner() && request.resource.data.ownerId == ownerProfileId()
             && request.resource.data.agentId is string && request.resource.data.agentId != 'all')
-          || (isAgent() && request.resource.data.agentId == agentProfileId() && request.resource.data.agentId != 'all')
+          || ((isAgent() || isSubagent()) && (
+            (request.resource.data.agentId == agentProfileId() && request.resource.data.agentId != 'all')
+            || (request.resource.data.get('fromRole', '') in ['agent', 'subagent']
+              && request.resource.data.get('fromAgentId', '') == agentProfileId())
+          ))
         );
       allow update: if verified() && validNoticeUpdate() && (
         (isOwner() && resource.data.ownerId == ownerProfileId())
-        || (isAgent() && resource.data.agentId == agentProfileId() && resource.data.agentId != 'all')
+        || ((isAgent() || isSubagent()) && resource.data.agentId == agentProfileId() && resource.data.agentId != 'all')
       );
       allow delete: if false;
     }
@@ -381,7 +388,7 @@ service cloud.firestore {
       allow update: if verified()
         && resource.data.recipientRole == role()
         && resource.data.recipientId == ownProfileId()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read', 'readAt']);
       allow delete: if verified()
         && resource.data.recipientRole == role()
         && resource.data.recipientId == ownProfileId();
@@ -507,21 +514,24 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // ——— Guest <-> agent conversations ———
+    // ——— Guest <-> agent conversations (plus owner scheduled guest updates for their own listings) ———
     match /conversations/{conversationId} {
       allow read: if verified() && (
         ((isAgent() || isSubagent()) && (resource.data.agentUid == uid() || resource.data.agentId == agentProfileId()))
         || (isClient() && (resource.data.guestUid == uid() || resource.data.guestId == guestProfileId()))
+        || (isOwner() && resource.data.get('listingId', '') is string && resource.data.get('listingId', '') != '' && ownsListing(resource.data.listingId))
       );
       allow create: if verified()
         && request.resource.data.messages is list
         && (
           ((isAgent() || isSubagent()) && request.resource.data.agentUid == uid())
           || (isClient() && request.resource.data.guestUid == uid())
+          || (isOwner() && request.resource.data.get('listingId', '') is string && request.resource.data.get('listingId', '') != '' && ownsListing(request.resource.data.listingId))
         );
       allow update: if verified() && validConversationUpdate() && (
         ((isAgent() || isSubagent()) && (resource.data.agentUid == uid() || resource.data.agentId == agentProfileId()))
         || (isClient() && (resource.data.guestUid == uid() || resource.data.guestId == guestProfileId()))
+        || (isOwner() && resource.data.get('listingId', '') is string && resource.data.get('listingId', '') != '' && ownsListing(resource.data.listingId))
       );
       allow delete: if false;
     }

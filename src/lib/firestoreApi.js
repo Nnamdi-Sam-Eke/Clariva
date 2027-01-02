@@ -29,6 +29,7 @@ import {
   deleteAgentReviewDirect,
   deleteMyAccountDirect,
   deleteScheduledMessageDirect,
+  deliverScheduledMessageDirect,
   getFieldInviteDirect,
   getListingCalendarsDirect,
   removeFieldLinkDirect,
@@ -779,6 +780,7 @@ export const replyToAgentReviewCloud = ({ reviewId, text }) => replyToAgentRevie
 // ——— Scheduled & automatic messages (direct Firestore on Spark) ———
 export const saveScheduledMessage = saveScheduledMessageDirect;
 export const deleteScheduledMessage = deleteScheduledMessageDirect;
+export const deliverScheduledMessage = deliverScheduledMessageDirect;
 export function watchScheduledMessages({ role, uid, profileId, onChange, onError }) {
   const field = role === 'owner' ? 'ownerId' : 'agentId';
   const queries = [

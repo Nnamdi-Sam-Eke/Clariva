@@ -11,6 +11,7 @@ import {
   getDoc,
   getDocs,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -48,22 +49,57 @@ async function requireActor() {
   return { uid: user.uid, role, profileId, name: data.name || user.displayName || 'User' };
 }
 
-async function createBellNotification({ recipientRole, recipientId, category, title, body, view = '' }) {
-  if (!recipientRole || !recipientId || !title) return;
+const VALID_NOTIFICATION_ROLES = new Set(['agent', 'owner', 'client', 'field']);
+const VALID_NOTIFICATION_CATEGORIES = new Set(['bookings', 'messages', 'tasks', 'calendar', 'reviews', 'team']);
+
+const safeDocSegment = (value, max = 64) => String(value || '')
+  .replace(/[^A-Za-z0-9_-]/g, '_')
+  .replace(/_+/g, '_')
+  .slice(0, max) || 'item';
+
+async function createBellNotification({ id = '', recipientRole, recipientId, category, title, body, view = '' }) {
+  const normalizedRole = recipientRole === 'subagent' ? 'agent' : recipientRole;
+  const normalizedCategory = VALID_NOTIFICATION_CATEGORIES.has(category) ? category : 'messages';
+  if (!VALID_NOTIFICATION_ROLES.has(normalizedRole) || !recipientId || !title) return;
+  const payload = {
+    recipientRole: normalizedRole,
+    recipientId,
+    category: normalizedCategory,
+    title: String(title).slice(0, 120),
+    body: String(body || '').slice(0, 300),
+    view,
+    read: false,
+    readAt: null,
+    createdAt: nowIso(),
+  };
   try {
-    await addDoc(collection(db, COLLECTIONS.notifications), {
-      recipientRole,
-      recipientId,
-      category: category || 'general',
-      title: String(title).slice(0, 240),
-      body: String(body || '').slice(0, 600),
-      view,
-      read: false,
-      createdAt: nowIso(),
-    });
+    if (id) {
+      const ref = doc(db, COLLECTIONS.notifications, id);
+      await setDoc(ref, payload);
+    } else {
+      await addDoc(collection(db, COLLECTIONS.notifications), payload);
+    }
   } catch {
-    // Non-blocking best-effort notification on Spark.
+    // Non-blocking best-effort notification on Spark (e.g. deterministic doc already delivered).
   }
+}
+
+async function lookupPublicProfileUid(role, profileId) {
+  if (!profileId) return '';
+  const isAgentRole = role === 'agent' || role === 'subagent';
+  const roleMatches = (data) => (isAgentRole ? (data.role === 'agent' || data.role === 'subagent') : data.role === role);
+  try {
+    const snap = await getDocs(
+      query(collection(db, COLLECTIONS.publicProfiles), where('profileId', '==', profileId)),
+    );
+    const match = snap.docs.find((entry) => roleMatches(entry.data()));
+    if (match) return match.id;
+    const direct = await getDoc(doc(db, COLLECTIONS.publicProfiles, profileId));
+    if (direct.exists() && roleMatches(direct.data())) return direct.id;
+  } catch {
+    // Fallback handled by caller.
+  }
+  return '';
 }
 
 function nightsBetween(checkIn, checkOut) {
@@ -618,6 +654,173 @@ export async function deleteScheduledMessageDirect(scheduleId) {
   await requireActor();
   await deleteDoc(doc(db, COLLECTIONS.scheduledMessages, scheduleId));
   return { ok: true };
+}
+
+/**
+ * Delivers a fired scheduled message directly into Firestore so recipients on
+ * other devices see it live in Messages (guests) or Notices (owners/agents),
+ * plus the unified bell Notifications feed.
+ */
+export async function deliverScheduledMessageDirect({
+  schedule,
+  deliveryKey,
+  targetType,
+  recipientIds = [],
+  listingId = '',
+  listingAgentId = '',
+  listingOwnerId = '',
+  guestName = '',
+  agentName = '',
+  senderRole = '',
+  senderId = '',
+  senderName = '',
+  renderedBody = '',
+}) {
+  const actor = await requireActor();
+  const body = String(renderedBody || '').trim().slice(0, 2000);
+  if (!body) throw new Error('Scheduled message text is empty.');
+  const targets = [...new Set(recipientIds.filter(Boolean))];
+  if (!targets.length) throw new Error('No recipient was resolved for this scheduled message.');
+
+  const effectiveSenderRole = senderRole || actor.role;
+  const effectiveSenderId = senderId || actor.profileId;
+  const effectiveSenderName = senderName || actor.name;
+  const safeKey = safeDocSegment(deliveryKey || `${schedule?.id || 'msg'}-${Date.now()}`, 80);
+  const createdAt = nowIso();
+  const title = String(schedule?.title || `Scheduled message from ${effectiveSenderName}`).slice(0, 120);
+
+  if (targetType === 'guest') {
+    const delivered = [];
+    for (const guestId of targets) {
+      const guestUid = await lookupPublicProfileUid('client', guestId);
+      const effectiveAgentId = listingAgentId
+        || ((actor.role === 'agent' || actor.role === 'subagent') ? actor.profileId : '');
+      const agentUid = effectiveAgentId
+        ? ((actor.role === 'agent' || actor.role === 'subagent') && effectiveAgentId === actor.profileId
+          ? actor.uid
+          : await lookupPublicProfileUid('agent', effectiveAgentId))
+        : (actor.role === 'agent' || actor.role === 'subagent' ? actor.uid : '');
+      const convId = `${guestId}:${effectiveAgentId || effectiveSenderId}`;
+      const msgId = `sched-${safeKey}-${safeDocSegment(guestId, 32)}`;
+      const msg = {
+        id: msgId,
+        sender: 'agent',
+        senderRole: effectiveSenderRole,
+        senderId: effectiveSenderId,
+        senderName: effectiveSenderName,
+        scheduledId: schedule?.id || '',
+        scheduledTitle: title,
+        text: body,
+        createdAt,
+        status: 'sent',
+      };
+      const convRef = doc(db, COLLECTIONS.conversations, convId);
+      let wroteMessage = false;
+      await runTransaction(db, async (transaction) => {
+        const snap = await transaction.get(convRef);
+        if (snap.exists()) {
+          const current = snap.data();
+          const existingMessages = Array.isArray(current.messages) ? current.messages : [];
+          if (existingMessages.some((m) => m?.id === msgId)) return;
+          transaction.update(convRef, {
+            guestUid: current.guestUid || guestUid || '',
+            guestId: current.guestId || guestId,
+            agentUid: current.agentUid || agentUid || '',
+            agentId: current.agentId || effectiveAgentId || '',
+            messages: [...existingMessages, msg],
+            lastMessage: body,
+            unreadGuest: (Number(current.unreadGuest) || 0) + 1,
+            updatedAt: serverTimestamp(),
+          });
+          wroteMessage = true;
+          return;
+        }
+        transaction.set(convRef, {
+          guestUid: guestUid || '',
+          guestId,
+          agentUid: agentUid || ((actor.role === 'agent' || actor.role === 'subagent') ? actor.uid : ''),
+          agentId: effectiveAgentId || '',
+          listingId: listingId || '',
+          guestName: guestName || '',
+          agentName: agentName || effectiveSenderName,
+          messages: [msg],
+          lastMessage: body,
+          unreadAgent: 0,
+          unreadGuest: 1,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        wroteMessage = true;
+      });
+      if (wroteMessage) {
+        await createBellNotification({
+          id: `NOTIF-${safeKey}-${safeDocSegment(guestId, 32)}`,
+          recipientRole: 'client',
+          recipientId: guestId,
+          category: 'messages',
+          title,
+          body: body.slice(0, 140),
+          view: 'client-messages',
+        });
+      }
+      delivered.push({ channel: 'conversation', id: convId, guestId, wrote: wroteMessage, message: msg });
+    }
+    return { ok: true, channel: 'conversation', delivered };
+  }
+
+  if (targetType === 'owner' || targetType === 'agent') {
+    const delivered = [];
+    for (const targetId of targets) {
+      const noticeId = `N-SCH-${safeKey}-${safeDocSegment(targetId, 32)}`;
+      const noticeRef = doc(db, COLLECTIONS.notices, noticeId);
+      const existing = await getDoc(noticeRef);
+      const ownerId = targetType === 'owner'
+        ? targetId
+        : (actor.role === 'owner' ? actor.profileId : (schedule?.ownerId || listingOwnerId || ''));
+      const agentId = targetType === 'agent'
+        ? targetId
+        : ((actor.role === 'agent' || actor.role === 'subagent') ? actor.profileId : (schedule?.agentId || listingAgentId || ''));
+      const fromAgentId = (effectiveSenderRole === 'agent' || effectiveSenderRole === 'subagent')
+        ? effectiveSenderId
+        : '';
+      const notice = {
+        id: noticeId,
+        ownerId,
+        agentId,
+        date: createdAt.slice(0, 10),
+        createdAt,
+        text: body,
+        requestType: 'general',
+        listingId: listingId || null,
+        fromRole: effectiveSenderRole,
+        fromAgentId,
+        fromName: effectiveSenderName,
+        kind: 'scheduled',
+        scheduledId: schedule?.id || '',
+        scheduledTitle: title,
+        status: 'open',
+        readByAgent: targetType !== 'agent',
+        urgent: false,
+        replies: [],
+      };
+      if (!existing.exists()) {
+        await setDoc(noticeRef, notice);
+        await createBellNotification({
+          id: `NOTIF-${safeKey}-${safeDocSegment(targetId, 32)}`,
+          recipientRole: targetType,
+          recipientId: targetId,
+          category: 'messages',
+          title,
+          body: body.slice(0, 140),
+          view: targetType === 'owner' ? 'owner-notices' : 'agent-notices',
+        });
+      }
+      delivered.push({ channel: 'notice', id: noticeId, targetId, wrote: !existing.exists(), notice });
+    }
+    return { ok: true, channel: 'notice', delivered };
+  }
+
+  throw new Error('Unsupported scheduled message target.');
 }
 
 // ——— Account deletion fallback on Spark ———

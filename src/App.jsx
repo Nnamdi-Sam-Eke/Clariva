@@ -142,6 +142,7 @@ import {
   replyToAgentReviewCloud,
   saveScheduledMessage,
   deleteScheduledMessage,
+  deliverScheduledMessage,
   watchScheduledMessages,
 } from './lib/firestoreApi';
 import {
@@ -720,8 +721,13 @@ function App() {
   const partyScopes = currentRole === 'owner'
     ? [[['ownerId', '==', cloudProfileId]]]
     : currentRole === 'agent' ? [[['agentId', '==', cloudProfileId]]] : [];
+  const noticeScopes = currentRole === 'owner'
+    ? [[['ownerId', '==', cloudProfileId]]]
+    : currentRole === 'agent'
+      ? [[['agentId', '==', cloudProfileId]], [['fromAgentId', '==', cloudProfileId]]]
+      : [];
   const [notices, setNotices, noticesStorageError] = useSyncedCollection('clariva.notices.v1', NOTICES, isNoticeArray, {
-    enabled: cloudWorkspaceEnabled, adapter: cloudAdapter, collection: 'notices', scopes: partyScopes,
+    enabled: cloudWorkspaceEnabled, adapter: cloudAdapter, collection: 'notices', scopes: noticeScopes,
   });
   const [agentLinks, setAgentLinks, agentLinksStorageError] = useSyncedCollection(AGENT_LINKS_KEY, [], isLinkArray, {
     enabled: cloudWorkspaceEnabled, adapter: cloudAdapter, collection: 'agentLinks', scopes: partyScopes,
@@ -1394,7 +1400,10 @@ function App() {
 
   const receivedNoticesForAgent = useMemo(() => {
     const ownerIds = new Set(connectedOwnerIds(currentAgent, { links: effectiveLinks, listings }));
-    return notices.filter((n) => ownerIds.has(n.ownerId) && (n.agentId === currentAgent || n.agentId === 'all'));
+    return notices.filter((n) => (
+      (ownerIds.has(n.ownerId) && (n.agentId === currentAgent || n.agentId === 'all'))
+      || (n.kind === 'scheduled' && n.agentId === currentAgent)
+    ));
   }, [currentAgent, effectiveLinks, listings, notices]);
   const unreadNoticeCount = receivedNoticesForAgent.filter((notice) => !notice.readByAgent).length;
   const pendingLinkCountForAgent = agentLinks.filter((link) => link.agentId === currentAgent && link.status === 'pending').length;
@@ -4785,64 +4794,124 @@ function App() {
     return unsub;
   }, [authSession?.user?.uid, cloudWorkspaceEnabled, currentAgent, currentOwner, currentRole, setScheduledMessages]);
 
-  const deliverSingleScheduledItem = (delivery) => {
+  const runningScheduledRef = useRef(false);
+
+  const resolveScheduledTargets = (schedule, targetType, recipientId, listingId) => {
+    if (recipientId) return [recipientId];
+    if (targetType === 'guest') {
+      const relevantStays = reservations.filter((stay) => {
+        if (!stay || stay.status !== 'confirmed' || stay.offlineBooking || !stay.guest) return false;
+        if (listingId && stay.listing !== listingId) return false;
+        const stayListing = listingById(stay.listing);
+        if (!stayListing) return false;
+        if (currentRole === 'owner' && stayListing.ownerId !== currentOwner) return false;
+        if (currentRole === 'agent' && stayListing.agentId !== currentAgent) return false;
+        return true;
+      });
+      return [...new Set(relevantStays.map((stay) => stay.guest))];
+    }
+    if (targetType === 'agent') {
+      return [...new Set(listings
+        .filter((l) => (currentRole === 'owner' ? l.ownerId === (schedule.ownerId || currentOwner) : l.agentId !== currentAgent) && l.agentId)
+        .map((l) => l.agentId))];
+    }
+    if (targetType === 'owner') {
+      return [...new Set(listings
+        .filter((l) => l.agentId === (schedule.agentId || currentAgent) && l.ownerId)
+        .map((l) => l.ownerId))];
+    }
+    return [];
+  };
+
+  const deliverSingleScheduledItem = async (delivery) => {
     const createdAt = new Date().toISOString();
-    const { schedule, targetType, recipientId, listingId, renderedBody } = delivery;
+    const { schedule, deliveryKey, targetType, recipientId, listingId, renderedBody } = delivery;
     const listing = listingId ? listingById(listingId) : null;
+    const senderRole = isOperatingAsSubagent ? 'subagent' : currentRole;
+    const senderId = currentRole === 'owner' ? currentOwner : currentAgent;
     const senderName = currentRole === 'owner'
       ? (ownerByIdFull(currentOwner)?.name || 'Owner')
       : (currentAgentRecord?.name || agentByIdFull(currentAgent)?.name || 'Agent');
+    const finalTargets = resolveScheduledTargets(schedule, targetType, recipientId, listingId);
+    if (!finalTargets.length) return { ok: false, error: 'Choose a specific recipient or link an owner/agent/guest first.' };
 
-    if (targetType === 'guest' && recipientId) {
-      const convId = `${recipientId}:${listing?.agentId || currentAgent || 'team'}`;
-      setConversations((prev) => {
-        const idx = prev.findIndex((c) => c.guest === recipientId && (!listingId || c.listingId === listingId || !c.listingId));
-        const msg = {
-          id: `sched-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          sender: 'agent',
-          text: renderedBody,
-          createdAt,
-          status: 'sent',
-          scheduledTitle: schedule.title,
-        };
-        if (idx >= 0) {
-          return prev.map((c, i) => (i === idx
-            ? { ...c, messages: [...(c.messages || []), msg], lastMessage: renderedBody, unreadGuest: (Number(c.unreadGuest) || 0) + 1, updatedAt: createdAt }
-            : c));
-        }
-        return [
-          ...prev,
-          {
-            id: convId,
-            guest: recipientId,
-            agentId: listing?.agentId || currentAgent || '',
-            listingId: listingId || '',
-            messages: [msg],
-            lastMessage: renderedBody,
-            unreadAgent: 0,
-            unreadGuest: 1,
-            updatedAt: createdAt,
-          },
-        ];
+    // Cloud mode: write directly to Firestore so recipients receive it live across devices.
+    if (cloudWorkspaceEnabled && authSession?.user?.uid) {
+      try {
+        const guestPerson = targetType === 'guest' && finalTargets.length === 1
+          ? guestByIdFull(finalTargets[0])
+          : null;
+        await deliverScheduledMessage({
+          schedule,
+          deliveryKey: deliveryKey || `manual:${schedule.id}:${Date.now()}`,
+          targetType,
+          recipientIds: finalTargets,
+          listingId: listingId || '',
+          listingAgentId: listing?.agentId || '',
+          listingOwnerId: listing?.ownerId || '',
+          guestName: guestPerson?.name || '',
+          agentName: listing?.agentId ? (agentByIdFull(listing.agentId)?.name || senderName) : senderName,
+          senderRole,
+          senderId,
+          senderName,
+          renderedBody,
+        });
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err?.message || 'Could not deliver scheduled message to Firestore.' };
+      }
+    }
+
+    // Demo / offline mode: update local state directly.
+    if (targetType === 'guest') {
+      finalTargets.forEach((guestId) => {
+        const convId = `${guestId}:${listing?.agentId || currentAgent || 'team'}`;
+        setConversations((prev) => {
+          const idx = prev.findIndex((c) => c.guest === guestId && (!listingId || c.listingId === listingId || !c.listingId));
+          const msg = {
+            id: `sched-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            sender: 'agent',
+            senderRole,
+            senderId,
+            senderName,
+            text: renderedBody,
+            createdAt,
+            status: 'sent',
+            scheduledId: schedule.id,
+            scheduledTitle: schedule.title,
+          };
+          if (idx >= 0) {
+            return prev.map((c, i) => (i === idx
+              ? { ...c, messages: [...(c.messages || []), msg], lastMessage: renderedBody, unreadGuest: (Number(c.unreadGuest) || 0) + 1, updatedAt: createdAt }
+              : c));
+          }
+          return [
+            ...prev,
+            {
+              id: convId,
+              guest: guestId,
+              agentId: listing?.agentId || currentAgent || '',
+              listingId: listingId || '',
+              messages: [msg],
+              lastMessage: renderedBody,
+              unreadAgent: 0,
+              unreadGuest: 1,
+              updatedAt: createdAt,
+            },
+          ];
+        });
       });
       notify({
         category: 'messages',
         title: schedule.title || `Message from ${senderName}`,
         body: renderedBody.slice(0, 140),
-        recipients: [{ role: 'client', id: recipientId, view: 'client-messages' }],
+        recipients: finalTargets.map((guestId) => ({ role: 'client', id: guestId, view: 'client-messages' })),
       });
-      return true;
+      return { ok: true };
     }
 
     if (targetType === 'agent' || targetType === 'owner') {
-      const targets = recipientId
-        ? [recipientId]
-        : (targetType === 'agent'
-          ? [...new Set(listings.filter((l) => l.ownerId === (schedule.ownerId || currentOwner) && l.agentId).map((l) => l.agentId))]
-          : [...new Set(listings.filter((l) => l.agentId === (schedule.agentId || currentAgent) && l.ownerId).map((l) => l.ownerId))]);
-      const finalTargets = targets.length ? targets : (recipientId ? [recipientId] : []);
-      if (!finalTargets.length) return false;
-
+      const fromAgentId = (senderRole === 'agent' || senderRole === 'subagent') ? senderId : '';
       setNotices((prev) => [
         ...prev,
         ...finalTargets.map((tid) => ({
@@ -4854,8 +4923,12 @@ function App() {
           text: renderedBody,
           requestType: 'general',
           listingId: listingId || null,
-          fromRole: currentRole === 'owner' ? 'owner' : 'agent',
+          fromRole: senderRole,
+          fromAgentId,
+          fromName: senderName,
           kind: 'scheduled',
+          scheduledId: schedule.id,
+          scheduledTitle: schedule.title,
           status: 'open',
           readByAgent: targetType !== 'agent',
           urgent: false,
@@ -4872,12 +4945,13 @@ function App() {
           view: targetType === 'owner' ? 'owner-notices' : 'agent-notices',
         })),
       });
-      return true;
+      return { ok: true };
     }
-    return false;
+    return { ok: false, error: 'Unsupported recipient type.' };
   };
 
-  const runDueScheduledMessages = ({ announce = false } = {}) => {
+  const runDueScheduledMessages = async ({ announce = false } = {}) => {
+    if (runningScheduledRef.current) return 0;
     const due = findDueDeliveries({
       schedules: scheduledMessages,
       reservations,
@@ -4891,44 +4965,58 @@ function App() {
       if (announce) setStatusMessage('No scheduled messages are due right now.');
       return 0;
     }
-    const updatesById = new Map();
-    let deliveredCount = 0;
-    due.forEach((delivery) => {
-      if (!deliverSingleScheduledItem(delivery)) return;
-      deliveredCount += 1;
-      const entry = updatesById.get(delivery.schedule.id) || {
-        sentKeys: new Set(delivery.schedule.sentKeys || []),
-        sentDelta: 0,
-        complete: false,
-      };
-      entry.sentKeys.add(delivery.deliveryKey);
-      entry.sentDelta += 1;
-      if (delivery.completeSchedule) entry.complete = true;
-      updatesById.set(delivery.schedule.id, entry);
-    });
-    if (updatesById.size) {
-      const nowIso = new Date().toISOString();
-      setScheduledMessages((prev) => prev.map((item) => {
-        const patch = updatesById.get(item.id);
-        if (!patch) return item;
-        const nextItem = {
-          ...item,
-          sentKeys: [...patch.sentKeys],
-          sentCount: (Number(item.sentCount) || 0) + patch.sentDelta,
-          lastSentAt: nowIso,
-          status: patch.complete ? 'sent' : item.status,
-          updatedAt: nowIso,
-        };
-        if (cloudWorkspaceEnabled && authSession?.user?.uid) {
-          saveScheduledMessage(nextItem).catch(() => {});
+    runningScheduledRef.current = true;
+    try {
+      const updatesById = new Map();
+      let deliveredCount = 0;
+      let firstError = '';
+      for (const delivery of due) {
+        const result = await deliverSingleScheduledItem(delivery);
+        if (!result?.ok) {
+          if (!firstError && result?.error) firstError = result.error;
+          continue;
         }
-        return nextItem;
-      }));
+        deliveredCount += 1;
+        const entry = updatesById.get(delivery.schedule.id) || {
+          sentKeys: new Set(delivery.schedule.sentKeys || []),
+          sentDelta: 0,
+          complete: false,
+        };
+        entry.sentKeys.add(delivery.deliveryKey);
+        entry.sentDelta += 1;
+        if (delivery.completeSchedule) entry.complete = true;
+        updatesById.set(delivery.schedule.id, entry);
+      }
+      if (updatesById.size) {
+        const nowIso = new Date().toISOString();
+        setScheduledMessages((prev) => prev.map((item) => {
+          const patch = updatesById.get(item.id);
+          if (!patch) return item;
+          const nextItem = {
+            ...item,
+            sentKeys: [...patch.sentKeys],
+            sentCount: (Number(item.sentCount) || 0) + patch.sentDelta,
+            lastSentAt: nowIso,
+            status: patch.complete ? 'sent' : item.status,
+            updatedAt: nowIso,
+          };
+          if (cloudWorkspaceEnabled && authSession?.user?.uid) {
+            saveScheduledMessage(nextItem).catch(() => {});
+          }
+          return nextItem;
+        }));
+      }
+      if (announce) {
+        if (deliveredCount) {
+          setStatusMessage(`Sent ${deliveredCount} due scheduled ${deliveredCount === 1 ? 'message' : 'messages'}.`);
+        } else if (firstError) {
+          setStatusMessage(firstError);
+        }
+      }
+      return deliveredCount;
+    } finally {
+      runningScheduledRef.current = false;
     }
-    if (announce && deliveredCount) {
-      setStatusMessage(`Sent ${deliveredCount} due scheduled ${deliveredCount === 1 ? 'message' : 'messages'}.`);
-    }
-    return deliveredCount;
   };
 
   useEffect(() => {
@@ -4938,7 +5026,7 @@ function App() {
     }, 60000);
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentRole, scheduledMessages, reservations, listings]);
+  }, [currentRole, scheduledMessages, reservations, listings, cloudWorkspaceEnabled, authSession?.user?.uid]);
 
   const handleSaveScheduledMessage = (draft) => {
     const nowIso = new Date().toISOString();
@@ -4985,7 +5073,7 @@ function App() {
     setStatusMessage('Scheduled message deleted.');
   };
 
-  const sendScheduledMessageNow = (schedule) => {
+  const sendScheduledMessageNow = async (schedule) => {
     const listing = schedule.listingId ? listingById(schedule.listingId) : null;
     const recipient = schedule.audience === 'guest'
       ? allGuests.find((g) => g.id === schedule.recipientId)
@@ -5003,15 +5091,19 @@ function App() {
       wifiPassword: listing?.guestGuide?.wifiPassword || '',
       instructions: listing?.guestGuide?.instructions || '',
     });
-    const ok = deliverSingleScheduledItem({
+    const deliveryKey = schedule.trigger === 'one_time'
+      ? `one_time:${schedule.id}`
+      : `manual:${schedule.id}:${Date.now()}`;
+    const result = await deliverSingleScheduledItem({
       schedule,
+      deliveryKey,
       targetType: schedule.audience,
-      recipientId: schedule.recipientId || (schedule.audience === 'guest' ? allGuests[0]?.id || '' : ''),
+      recipientId: schedule.recipientId || '',
       listingId: schedule.listingId || '',
       renderedBody,
     });
-    if (!ok) {
-      setStatusMessage('Choose a specific recipient or link an owner/agent before sending.');
+    if (!result?.ok) {
+      setStatusMessage(result?.error || 'Choose a specific recipient or link an owner/agent before sending.');
       return;
     }
     const nowIso = new Date().toISOString();

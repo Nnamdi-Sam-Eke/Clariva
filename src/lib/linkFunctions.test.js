@@ -44,6 +44,7 @@ vi.mock('./sparkDirectApi', () => ({
   replyToAgentReviewDirect: makeDirect('replyToAgentReview'),
   saveScheduledMessageDirect: makeDirect('saveScheduledMessage'),
   deleteScheduledMessageDirect: makeDirect('deleteScheduledMessage'),
+  deliverScheduledMessageDirect: makeDirect('deliverScheduledMessage'),
   deleteMyAccountDirect: makeDirect('deleteMyAccount'),
 }));
 vi.mock('./firebase', () => ({
