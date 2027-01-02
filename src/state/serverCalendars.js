@@ -37,6 +37,16 @@ export function reservedAsStays(calendars) {
   ));
 }
 
+const isMissingFunctionError = (error) => {
+  const code = String(error?.code || '').toLowerCase();
+  return code === 'functions/not-found'
+    || code === 'functions/unimplemented'
+    || code === 'functions/internal'
+    || code === 'internal'
+    || code === 'not-found'
+    || code === 'unimplemented';
+};
+
 export function useServerCalendars({ enabled, api, listingIds = [] }) {
   const [calendars, setCalendars] = useState({});
   const [ready, setReady] = useState(!enabled);
@@ -74,6 +84,14 @@ export function useServerCalendars({ enabled, api, listingIds = [] }) {
     const start = ids.length ? load(ids, { replace: true }) : Promise.resolve(store({}));
     start.then(() => { if (active) { setError(''); setReady(true); } }).catch((failure) => {
       if (!active) return;
+      if (isMissingFunctionError(failure)) {
+        // Cloud Functions are unavailable on the Firebase free Spark plan; keep live Firestore reservations working.
+        console.warn('Server calendar overrides unavailable; using workspace reservations only.', failure?.code || failure?.message);
+        store({});
+        setError('');
+        setReady(true);
+        return;
+      }
       console.error('Calendars could not be loaded', failure);
       setError('Calendars could not be loaded. Check your connection and try again.');
       setReady(true);

@@ -25,6 +25,7 @@ import BottomNav from './components/BottomNav';
 const DashboardView = lazy(() => import('./components/DashboardView'));
 const CalendarView = lazy(() => import('./components/CalendarView'));
 import Drawer from './components/Drawer';
+import ConfirmDialog from './components/ConfirmDialog';
 const AgentViews = lazy(() => import('./views/AgentViews'));
 const OwnerViews = lazy(() => import('./views/OwnerViews'));
 const ClientViews = lazy(() => import('./views/ClientViews'));
@@ -311,6 +312,8 @@ function App() {
   const [sharedCatalogue, setSharedCatalogue] = useState(null);
   const [sharedCatalogueLoading, setSharedCatalogueLoading] = useState(false);
   const [sharedCatalogueError, setSharedCatalogueError] = useState('');
+  const [deleteConfirmTarget, setDeleteConfirmTarget] = useState(null);
+  const [deletingListing, setDeletingListing] = useState(false);
 
   const [ownerTasks, setOwnerTasks] = useState(() => {
     try {
@@ -2974,6 +2977,124 @@ function App() {
     setDrawerStack([]);
   };
 
+  const requestDeleteListing = (listingId) => {
+    const target = listings.find((item) => item.id === listingId);
+    if (!target) return;
+    const canManage = (currentRole === 'owner' && target.ownerId === currentOwner)
+      || (currentRole === 'agent' && target.agentId === currentAgent);
+    if (!canManage) {
+      setStatusMessage('You can only delete listings you manage.');
+      return;
+    }
+    setDeleteConfirmTarget(target);
+  };
+
+  const confirmDeleteListing = async () => {
+    const target = deleteConfirmTarget;
+    if (!target || deletingListing) return;
+    const canManage = (currentRole === 'owner' && target.ownerId === currentOwner)
+      || (currentRole === 'agent' && target.agentId === currentAgent);
+    if (!canManage) {
+      setDeleteConfirmTarget(null);
+      setStatusMessage('You can only delete listings you manage.');
+      return;
+    }
+    setDeletingListing(true);
+    try {
+      const remainingListings = listings.filter((item) => item.id !== target.id);
+      const actorName = currentRole === 'owner'
+        ? (ownerByIdFull(currentOwner)?.name || 'The owner')
+        : (agentByIdFull(currentAgent)?.name || 'The agent');
+      const createdAt = new Date().toISOString();
+      const ownSubagentIds = new Set(
+        currentRole === 'owner'
+          ? (subagents || []).filter((item) => item.linkedOwnerId === target.ownerId).map((item) => item.id)
+          : [],
+      );
+      const linkedAgents = agentsToNotify({ listing: target, links: agentLinks, listings });
+      const targetAgentIds = [...new Set([
+        ...linkedAgents,
+        ...(target.agentId ? [target.agentId] : []),
+      ])].filter((agentId) => (
+        agentId
+        && !ownSubagentIds.has(agentId)
+        && !(currentRole === 'agent' && agentId === currentAgent)
+      ));
+
+      setListings((prev) => prev.filter((item) => item.id !== target.id));
+      setBookmarks((prev) => prev.filter((id) => id !== target.id));
+
+      recordAudit({
+        entityType: 'listing',
+        entityId: target.id,
+        listingId: target.id,
+        action: 'listing-deleted',
+        details: `${actorName} permanently deleted ${target.name}`,
+      });
+
+      if (targetAgentIds.length) {
+        notify({
+          category: 'calendar',
+          title: `${target.name} was permanently deleted`,
+          body: `${actorName} removed ${target.name} from the portfolio, agent catalogue, and Explore Stays.`,
+          recipients: targetAgentIds.map((agentId) => ({ role: 'agent', id: agentId, view: 'agent-notices' })),
+        });
+        setNotices((prev) => [
+          ...prev,
+          ...targetAgentIds.map((agentId) => ({
+            id: nextNoticeId(),
+            ownerId: target.ownerId || null,
+            agentId,
+            date: createdAt.slice(0, 10),
+            createdAt,
+            text: `${actorName} permanently deleted ${target.name}. It has been removed from your catalogue and Explore Stays.`,
+            requestType: 'general',
+            listingId: target.id,
+            fromRole: 'system',
+            kind: 'listing-change',
+            status: 'seen',
+            readByAgent: false,
+            urgent: false,
+            replies: [],
+            changes: [{
+              field: 'listing',
+              label: 'Listing deleted',
+              summary: `${actorName} permanently deleted ${target.name}`,
+            }],
+          })),
+        ]);
+      }
+
+      // Refresh any active published shared catalogue snapshot so the deleted listing disappears from shared links too.
+      if (cloudWorkspaceEnabled && authSession?.user?.uid) {
+        const profileId = currentRole === 'owner' ? currentOwner : currentAgent;
+        const sharerProfile = currentRole === 'owner' ? ownerByIdFull(profileId) : agentByIdFull(profileId);
+        const activeShares = catalogueShares.filter(
+          (share) => share.creatorRole === currentRole && share.profileId === profileId && share.token,
+        );
+        if (activeShares.length) {
+          const snapshot = buildShareSnapshot({
+            creatorUid: authSession.user.uid,
+            creatorRole: currentRole,
+            profileId,
+            listings: remainingListings,
+            sharerProfile,
+          });
+          await Promise.allSettled(
+            activeShares.map((share) => createSharedCatalogue({ token: share.token, ...snapshot })),
+          );
+        }
+      }
+
+      setEditDraft(null);
+      setDrawerStack([]);
+      setDeleteConfirmTarget(null);
+      setStatusMessage(`${target.name} has been permanently deleted.`);
+    } finally {
+      setDeletingListing(false);
+    }
+  };
+
   // ——— Notices (owner ↔ agent) and auto updates ———
   const nextNoticeId = () => `N${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
@@ -4740,14 +4861,17 @@ if (activeView === 'client-calendar') return <CalendarView mode="client" listing
 
   // Auth gate — show login until signed in or user chooses demo/offline
   if (legalPage) return <LegalPage kind={legalPage} homeHref={window.location.pathname} />;
-  const openAuthFromCatalogue = (mode = 'signin') => {
-    setAuthStartMode(mode === 'signup' ? 'signup' : 'signin');
-    setAuthNotice('Sign in or create a Clariva account to book stays, message hosts, or manage your properties.');
+  const clearCatalogueFromUrl = () => {
     const nextUrl = new URL(window.location.href);
     nextUrl.searchParams.delete('catalogue');
     const cleanPath = `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`;
     window.history.replaceState({}, '', cleanPath || '/');
     setSharedCatalogueToken(null);
+  };
+  const openAuthFromCatalogue = (mode = 'signin') => {
+    setAuthStartMode(mode === 'signup' ? 'signup' : 'signin');
+    setAuthNotice('');
+    clearCatalogueFromUrl();
     setDemoMode(false);
   };
   if (sharedCatalogueToken) {
@@ -4761,6 +4885,8 @@ if (activeView === 'client-calendar') return <CalendarView mode="client" listing
         isBookmarked={isBookmarked}
         onSignIn={() => openAuthFromCatalogue('signin')}
         onSignUp={() => openAuthFromCatalogue('signup')}
+        isSignedIn={Boolean(authSession)}
+        onOpenApp={clearCatalogueFromUrl}
       />
     );
   }
@@ -4996,9 +5122,32 @@ if (activeView === 'client-calendar') return <CalendarView mode="client" listing
         onCreateMaintenanceBlock={createMaintenanceBlock}
         onRemoveMaintenanceBlock={removeMaintenanceBlock}
         onRespondToReview={respondToReview}
+        onRequestDeleteListing={requestDeleteListing}
         bookingError={bookingError}
         isBookingSubmitting={isBookingSubmitting}
         toggleTask={toggleTask}
+      />
+      <ConfirmDialog
+        open={Boolean(deleteConfirmTarget)}
+        title={deleteConfirmTarget ? `Delete “${deleteConfirmTarget.name}” permanently?` : ''}
+        description={deleteConfirmTarget
+          ? `This permanently deletes “${deleteConfirmTarget.name}” from Firestore and immediately removes it from your portfolio, your agent’s catalogue, and the client Explore Stays page.`
+          : ''}
+        warning={(() => {
+          if (!deleteConfirmTarget) return '';
+          const activeBookings = reservations.filter(
+            (item) => item.listing === deleteConfirmTarget.id
+              && !['cancelled', 'declined'].includes(String(item.status || '').toLowerCase()),
+          ).length;
+          const bookingNote = activeBookings
+            ? ` There ${activeBookings === 1 ? 'is 1 booking record' : `are ${activeBookings} booking records`} linked to this property.`
+            : '';
+          return `This action is permanent and irreversible. Your linked agent will be notified automatically.${bookingNote}`;
+        })()}
+        confirmLabel="Delete permanently"
+        busy={deletingListing}
+        onConfirm={confirmDeleteListing}
+        onCancel={() => { if (!deletingListing) setDeleteConfirmTarget(null); }}
       />
       <BottomNav
         currentRole={currentRole}

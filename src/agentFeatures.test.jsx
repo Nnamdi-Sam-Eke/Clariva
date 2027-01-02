@@ -38,6 +38,15 @@ describe('Catalogue link', () => {
     expect(await screen.findByText('Villa Lagos')).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/TOP-SECRET-WIFI|Gate code 9999/);
 
+    // Visitor can open a listing detail modal by clicking View.
+    const villaCard = screen.getByText('Villa Lagos').closest('.listing-card');
+    await user.click(within(villaCard).getByRole('button', { name: 'View' }));
+    const detailModal = await screen.findByRole('dialog', { name: 'Villa Lagos' });
+    expect(within(detailModal).getByText(/Features & perks/i)).toBeTruthy();
+    expect(within(detailModal).getByRole('button', { name: /Sign up to book/i })).toBeTruthy();
+    expect(detailModal.textContent).not.toMatch(/TOP-SECRET-WIFI|Gate code 9999/);
+    await user.click(within(detailModal).getByRole('button', { name: 'Close listing details' }));
+
     // Visitor can jump straight to Clariva sign up / sign in.
     const header = screen.getByRole('banner');
     expect(within(header).getByRole('button', { name: 'Sign in' })).toBeTruthy();
@@ -89,6 +98,47 @@ describe('Listing booking settings survive editing', () => {
     await waitFor(() => expect(store('clariva.listings.v1').find((l) => l.id === 'L1')).toMatchObject({
       cleaningFee: 40, minNights: 2, cancellationPolicy: 'strict', instantBook: true,
     }));
+  });
+});
+
+describe('Permanent listing deletion', () => {
+  it('asks for confirmation, cancels safely, then permanently removes the listing across roles and notifies the agent', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await role(user, 'Owner');
+    await user.click(screen.getByRole('button', { name: 'Listings' }));
+    const card = (await screen.findByText('Villa Lagos', { selector: '.listing-body button' })).closest('.listing-card');
+    await user.click(within(card).getByRole('button', { name: /Edit listing/ }));
+    const dialog = await screen.findByRole('dialog', { name: /Edit Villa Lagos/ });
+    await user.click(within(dialog).getByRole('button', { name: 'Delete listing' }));
+
+    const confirm = await screen.findByRole('alertdialog');
+    expect(confirm.textContent).toMatch(/permanent and irreversible/i);
+    await user.click(within(confirm).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(store('clariva.listings.v1') || LISTINGS).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: 'L1' })]),
+    );
+
+    await user.click(within(dialog).getByRole('button', { name: 'Delete listing' }));
+    const confirmAgain = await screen.findByRole('alertdialog');
+    await user.click(within(confirmAgain).getByRole('button', { name: 'Delete permanently' }));
+
+    await waitFor(() => {
+      const saved = store('clariva.listings.v1');
+      expect(saved.some((item) => item.id === 'L1')).toBe(false);
+    });
+    const notices = store('clariva.notices.v1') || [];
+    expect(notices.some((n) => n.listingId === 'L1' && /permanently deleted/i.test(n.text))).toBe(true);
+
+    // Removed from agent catalogue and client Explore Stays as well.
+    await role(user, 'Agent');
+    await user.click(screen.getByRole('button', { name: 'Listings' }));
+    await waitFor(() => expect(screen.queryByText('Villa Lagos', { selector: '.listing-body button' })).toBeNull());
+
+    await role(user, 'Client');
+    await user.click(screen.getByRole('button', { name: 'Explore stays' }));
+    await waitFor(() => expect(screen.queryByText('Villa Lagos', { selector: '.listing-body button' })).toBeNull());
   });
 });
 

@@ -1,5 +1,169 @@
+import { useEffect, useState } from 'react';
 import ListingCatalogue from './ListingCatalogue';
 import ProfileAvatar from './ProfileAvatar';
+import Icon from './Icon';
+import { formatRate } from '../lib/money';
+
+function PublicListingModal({
+  listing,
+  sharer,
+  isBookmarked,
+  onToggleBookmark,
+  onClose,
+  onSignIn,
+  onSignUp,
+  isSignedIn,
+  onOpenApp,
+}) {
+  const [photoIdx, setPhotoIdx] = useState(0);
+
+  useEffect(() => {
+    setPhotoIdx(0);
+  }, [listing?.id]);
+
+  useEffect(() => {
+    if (!listing) return undefined;
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [listing, onClose]);
+
+  if (!listing) return null;
+  const photos = listing.photos?.length
+    ? listing.photos
+    : [{ type: 'placeholder', label: listing.name }];
+  const currentPhoto = photos[photoIdx % photos.length];
+  const saved = Boolean(isBookmarked?.(listing.id));
+  const roleLabel = sharer?.role === 'owner' ? 'Property Owner' : 'Property Agent';
+
+  return (
+    <div
+      className="shared-listing-backdrop"
+      role="presentation"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div
+        className="card shared-listing-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="shared-listing-modal-title"
+      >
+        <div className="shared-listing-modal-head">
+          <div>
+            <div className="shared-catalogue-sharer-meta" style={{ marginBottom: 2 }}>
+              <span>{listing.type || 'Property'}</span>
+              {listing.location && (
+                <>
+                  <span className="shared-catalogue-dot" aria-hidden="true">·</span>
+                  <span>{listing.location}</span>
+                </>
+              )}
+            </div>
+            <h2 id="shared-listing-modal-title" className="shared-listing-modal-title">{listing.name}</h2>
+          </div>
+          <button type="button" className="drawer-close" aria-label="Close listing details" onClick={onClose}>✕</button>
+        </div>
+
+        <div className="shared-listing-modal-body">
+          <div className="shared-listing-gallery">
+            {currentPhoto?.type === 'image' && currentPhoto.src ? (
+              <img src={currentPhoto.src} alt={`${listing.name} photo ${photoIdx + 1} of ${photos.length}`} />
+            ) : (
+              <div className="shared-listing-placeholder"><Icon name="home2" /></div>
+            )}
+            {photos.length > 1 && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-ghost shared-listing-nav prev"
+                  aria-label="Previous photo"
+                  onClick={() => setPhotoIdx((i) => (i - 1 + photos.length) % photos.length)}
+                >
+                  ‹
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost shared-listing-nav next"
+                  aria-label="Next photo"
+                  onClick={() => setPhotoIdx((i) => (i + 1) % photos.length)}
+                >
+                  ›
+                </button>
+                <span className="shared-listing-counter">{photoIdx + 1}/{photos.length}</span>
+              </>
+            )}
+          </div>
+
+          <div className="shared-listing-summary-row">
+            <div>
+              <div className="shared-listing-rate mono">{formatRate(listing)} <span>/ night</span></div>
+              <div className="listing-meta">
+                {listing.occ ? `${listing.occ} occupancy` : 'Flexible occupancy'}
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              aria-pressed={saved}
+              onClick={() => onToggleBookmark?.(listing.id)}
+            >
+              {saved ? '★ Saved' : '☆ Save stay'}
+            </button>
+          </div>
+
+          <div className="shared-listing-section">
+            <div className="drawer-label">Features &amp; perks</div>
+            {listing.amenities?.length ? (
+              <ul className="listing-amenities">
+                {listing.amenities.map((amenity) => <li key={amenity}>{amenity}</li>)}
+              </ul>
+            ) : (
+              <div className="readonly-note">No features listed yet.</div>
+            )}
+          </div>
+
+          {sharer?.name && (
+            <div className="shared-listing-host">
+              <ProfileAvatar person={sharer} name={sharer.name} className="profile-mini-avatar" />
+              <div>
+                <strong>{sharer.name}</strong>
+                <div className="readonly-note">{roleLabel}{sharer.location ? ` · ${sharer.location}` : ''}</div>
+              </div>
+            </div>
+          )}
+
+          <div className="shared-listing-cta-row">
+            {isSignedIn && onOpenApp ? (
+              <button type="button" className="btn btn-primary" onClick={onOpenApp}>
+                Open in Clariva
+              </button>
+            ) : (
+              <>
+                {onSignUp && (
+                  <button type="button" className="btn btn-primary" onClick={onSignUp}>
+                    Sign up to book
+                  </button>
+                )}
+                {onSignIn && (
+                  <button type="button" className="btn btn-ghost" onClick={onSignIn}>
+                    Sign in
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export default function SharedCataloguePage({
   loading,
@@ -10,10 +174,15 @@ export default function SharedCataloguePage({
   isBookmarked,
   onSignIn,
   onSignUp,
+  isSignedIn = false,
+  onOpenApp,
 }) {
+  const [selectedId, setSelectedId] = useState(null);
   const sharer = catalogue?.sharer || null;
-  const listingCount = Array.isArray(catalogue?.listings) ? catalogue.listings.length : 0;
+  const listings = Array.isArray(catalogue?.listings) ? catalogue.listings : [];
+  const listingCount = listings.length;
   const roleLabel = sharer?.role === 'owner' ? 'Property Owner' : 'Property Agent';
+  const selectedListing = selectedId ? listings.find((item) => item.id === selectedId) || null : null;
 
   return (
     <main className="shared-catalogue-page">
@@ -25,17 +194,25 @@ export default function SharedCataloguePage({
             <span>Shared property catalogue</span>
           </div>
         </div>
-        {(onSignIn || onSignUp) && (
+        {(isSignedIn ? onOpenApp : (onSignIn || onSignUp)) && (
           <div className="shared-catalogue-auth-actions">
-            {onSignIn && (
-              <button type="button" className="btn btn-ghost" onClick={onSignIn}>
-                Sign in
+            {isSignedIn && onOpenApp ? (
+              <button type="button" className="btn btn-primary" onClick={onOpenApp}>
+                Back to Clariva
               </button>
-            )}
-            {onSignUp && (
-              <button type="button" className="btn btn-primary" onClick={onSignUp}>
-                Sign up
-              </button>
+            ) : (
+              <>
+                {onSignIn && (
+                  <button type="button" className="btn btn-ghost" onClick={onSignIn}>
+                    Sign in
+                  </button>
+                )}
+                {onSignUp && (
+                  <button type="button" className="btn btn-primary" onClick={onSignUp}>
+                    Sign up
+                  </button>
+                )}
+              </>
             )}
           </div>
         )}
@@ -71,15 +248,16 @@ export default function SharedCataloguePage({
       {error && <div className="card" role="alert">{error}</div>}
       {catalogue && (
         <ListingCatalogue
-          listings={catalogue.listings}
+          listings={listings}
           title={catalogue.title || 'Shared stays'}
           subtitle={catalogue.subtitle || 'Browse these properties and save places for later.'}
+          onOpenListing={(listingId) => setSelectedId(listingId)}
           onBookmark={toggleBookmark}
           isBookmarked={isBookmarked}
           bookmarksEnabled
         />
       )}
-      {!loading && !error && catalogue?.listings?.length === 0 && (
+      {!loading && !error && listings.length === 0 && (
         <div className="card" style={{ padding: 20, textAlign: 'center' }}>
           This catalogue has no published listings right now.
         </div>
@@ -90,26 +268,50 @@ export default function SharedCataloguePage({
         </p>
       )}
 
-      {(onSignIn || onSignUp) && !loading && (
+      {(isSignedIn ? onOpenApp : (onSignIn || onSignUp)) && !loading && (
         <section className="card shared-catalogue-cta" aria-label="Join Clariva">
           <div className="shared-catalogue-cta-copy">
-            <strong>New to Clariva?</strong>
-            <p>Create a free account to book stays, message hosts directly, or share your own property catalogue.</p>
+            <strong>{isSignedIn ? 'Manage your portfolio in Clariva' : 'New to Clariva?'}</strong>
+            <p>
+              {isSignedIn
+                ? 'Return to your workspace to manage bookings, listings, and messages.'
+                : 'Create a free account to book stays, message hosts directly, or share your own property catalogue.'}
+            </p>
           </div>
           <div className="shared-catalogue-auth-actions">
-            {onSignUp && (
-              <button type="button" className="btn btn-primary" onClick={onSignUp}>
-                Create free account
+            {isSignedIn && onOpenApp ? (
+              <button type="button" className="btn btn-primary" onClick={onOpenApp}>
+                Back to Clariva
               </button>
-            )}
-            {onSignIn && (
-              <button type="button" className="btn btn-ghost" onClick={onSignIn}>
-                Sign in
-              </button>
+            ) : (
+              <>
+                {onSignUp && (
+                  <button type="button" className="btn btn-primary" onClick={onSignUp}>
+                    Create free account
+                  </button>
+                )}
+                {onSignIn && (
+                  <button type="button" className="btn btn-ghost" onClick={onSignIn}>
+                    Sign in
+                  </button>
+                )}
+              </>
             )}
           </div>
         </section>
       )}
+
+      <PublicListingModal
+        listing={selectedListing}
+        sharer={sharer}
+        isBookmarked={isBookmarked}
+        onToggleBookmark={toggleBookmark}
+        onClose={() => setSelectedId(null)}
+        onSignIn={onSignIn}
+        onSignUp={onSignUp}
+        isSignedIn={isSignedIn}
+        onOpenApp={onOpenApp}
+      />
     </main>
   );
 }

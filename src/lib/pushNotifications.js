@@ -64,12 +64,19 @@ function setStoredOptIn(uid, optedIn) {
 
 let sdkLoadPromise = null;
 
-async function ensureServiceWorkerReady() {
+async function ensureServiceWorkerReady(timeoutMs = 4000) {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
   try {
-    const existing = await navigator.serviceWorker.getRegistration('/');
-    if (existing) return existing;
-    return await navigator.serviceWorker.register('/OneSignalSDKWorker.js', { scope: '/' });
+    let registration = await navigator.serviceWorker.getRegistration('/');
+    if (!registration) {
+      registration = await navigator.serviceWorker.register('/OneSignalSDKWorker.js', { scope: '/' });
+    }
+    if (registration?.active) return registration;
+    const ready = await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise((resolve) => { setTimeout(() => resolve(null), timeoutMs); }),
+    ]);
+    return ready?.active ? ready : null;
   } catch {
     return null;
   }
@@ -83,8 +90,9 @@ function loadOneSignalSDK() {
 
   sdkLoadPromise = new Promise((resolve) => {
     ensureServiceWorkerReady().then((registration) => {
-      // Avoid OneSignal [WM] "No SW registration for postMessage" warning when SW isn't available.
-      if (!registration) {
+      // Avoid OneSignal [WM] "No SW registration for postMessage" warning when SW isn't active.
+      if (!registration || !registration.active) {
+        sdkLoadPromise = null;
         resolve(null);
         return;
       }

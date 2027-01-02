@@ -81,6 +81,7 @@ export default function Drawer({
   bookingError,
   isBookingSubmitting = false,
   toggleTask,
+  onRequestDeleteListing,
 }) {
   const drawerRef = useRef(null);
   const previousFocus = useRef(null);
@@ -294,6 +295,9 @@ export default function Drawer({
                 ? <button className="btn btn-ghost" type="button" onClick={() => onStartOfflineReservation(l.id)}>Reserve dates for offline client</button>
                 : <button className="btn btn-ghost" type="button" onClick={() => onStartHoldRequest(l.id)}>Request date hold</button>}
               <button className="btn btn-ghost" type="button" onClick={() => onDownloadICal('listing', l.id)}>Export calendar (.ics)</button>
+              {onRequestDeleteListing && (
+                <button className="btn btn-danger-outline" type="button" onClick={() => onRequestDeleteListing(l.id)}>Delete listing</button>
+              )}
             </div>
           </>}
           {currentRole === 'client' && <>
@@ -543,6 +547,21 @@ export default function Drawer({
               {isEditingExisting ? 'Save changes' : 'Add listing'}
             </button>
           </div>
+          {isEditingExisting && onRequestDeleteListing && (
+            <div className="drawer-danger-zone">
+              <div className="drawer-danger-copy">
+                <strong>Danger zone</strong>
+                <small>Permanently remove this listing from your portfolio, your agent&apos;s catalogue, and Explore Stays.</small>
+              </div>
+              <button
+                className="btn btn-danger-outline"
+                type="button"
+                onClick={() => onRequestDeleteListing(editDraft.id)}
+              >
+                Delete listing
+              </button>
+            </div>
+          )}
         </div>
       );
     }

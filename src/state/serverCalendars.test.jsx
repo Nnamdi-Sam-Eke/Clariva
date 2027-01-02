@@ -150,4 +150,18 @@ describe('useServerCalendars', () => {
     rerender({ api, listingIds: ['L2'] });
     await waitFor(() => expect(result.current.dayRules.map((entry) => entry.id)).toEqual(['R2']));
   });
+
+  it('degrades cleanly without an error banner when Cloud Functions are unavailable', async () => {
+    const api = fakeApi({});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const internalErr = Object.assign(new Error('internal'), { code: 'functions/internal' });
+    api.getListingCalendars.mockRejectedValueOnce(internalErr);
+    const { result } = render({ api });
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    expect(result.current.error).toBe('');
+    expect(result.current.dayRules).toEqual([]);
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
 });
+
