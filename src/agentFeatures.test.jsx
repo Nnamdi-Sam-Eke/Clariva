@@ -49,9 +49,11 @@ describe('Catalogue link', () => {
 
     // Visitor can jump straight to Clariva sign up / sign in.
     const header = screen.getByRole('banner');
+    expect(screen.queryByRole('button', { name: /Back to Clariva/i })).toBeNull();
     expect(within(header).getByRole('button', { name: 'Sign in' })).toBeTruthy();
     await user.click(within(header).getByRole('button', { name: 'Sign up' }));
     await waitFor(() => expect(window.location.search).toBe(''));
+    expect(await screen.findByText('Create your account')).toBeTruthy();
   });
 
   it('lets an owner share too, showing only that owner’s stays', async () => {
@@ -137,7 +139,7 @@ describe('Permanent listing deletion', () => {
     await waitFor(() => expect(screen.queryByText('Villa Lagos', { selector: '.listing-body button' })).toBeNull());
 
     await role(user, 'Client');
-    await user.click(screen.getByRole('button', { name: 'Explore stays' }));
+    await user.click(screen.getByRole('button', { name: 'Explore Stays' }));
     await waitFor(() => expect(screen.queryByText('Villa Lagos', { selector: '.listing-body button' })).toBeNull());
   });
 });

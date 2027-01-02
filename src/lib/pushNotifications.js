@@ -35,6 +35,36 @@ export function getOneSignalAppId() {
   return String(import.meta.env?.VITE_ONESIGNAL_APP_ID || '').trim();
 }
 
+export function isOneSignalOriginError(error) {
+  return /can only be used on/i.test(String(error?.message || error || ''));
+}
+
+export function isAllowedOneSignalOrigin(currentOrigin = typeof window !== 'undefined' ? window.location.origin : '') {
+  const origin = String(currentOrigin || '').trim();
+  if (!origin) return false;
+  const configured = String(import.meta.env?.VITE_ONESIGNAL_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((entry) => entry.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+  if (configured.length) {
+    return configured.includes(origin.replace(/\/+$/, ''));
+  }
+  try {
+    const { hostname } = new URL(origin);
+    if (
+      hostname === 'localhost'
+      || hostname === '127.0.0.1'
+      || hostname === '[::1]'
+      || hostname.endsWith('.run.app')
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function isStandaloneMode() {
   if (typeof window === 'undefined') return false;
   return Boolean(
@@ -63,6 +93,7 @@ function setStoredOptIn(uid, optedIn) {
 }
 
 let sdkLoadPromise = null;
+let originBlockedMessage = '';
 
 async function ensureServiceWorkerReady(timeoutMs = 4000) {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
@@ -86,6 +117,7 @@ function loadOneSignalSDK() {
   if (typeof window === 'undefined') return Promise.resolve(null);
   const appId = getOneSignalAppId();
   if (!appId || !isPushSupported()) return Promise.resolve(null);
+  if (originBlockedMessage || !isAllowedOneSignalOrigin()) return Promise.resolve(null);
   if (sdkLoadPromise) return sdkLoadPromise;
 
   sdkLoadPromise = new Promise((resolve) => {
@@ -118,7 +150,12 @@ function loadOneSignalSDK() {
           });
           resolve(OneSignal);
         } catch (error) {
-          console.error('OneSignal could not be initialized', error);
+          if (isOneSignalOriginError(error)) {
+            originBlockedMessage = 'Push notifications are only active on the live Clariva domain configured in OneSignal.';
+            console.warn('OneSignal skipped on non-configured origin:', error?.message || error);
+          } else {
+            console.warn('OneSignal could not be initialized:', error?.message || error);
+          }
           resolve(null);
         }
       });
@@ -184,10 +221,21 @@ export async function enableDevicePush({ uid }) {
       message: 'Set VITE_ONESIGNAL_APP_ID from your OneSignal dashboard (Settings → Keys & IDs) to enable live push alerts.',
     };
   }
+  if (originBlockedMessage || !isAllowedOneSignalOrigin()) {
+    return {
+      ok: false,
+      reason: 'origin-not-allowed',
+      message: originBlockedMessage || 'Background push alerts are only active on the live Clariva domain (not in preview URLs).',
+    };
+  }
 
   const OneSignal = await loadOneSignalSDK();
   if (!OneSignal) {
-    return { ok: false, reason: 'sdk-load-failed', message: 'Could not load OneSignal push service. Check your connection and try again.' };
+    return {
+      ok: false,
+      reason: originBlockedMessage ? 'origin-not-allowed' : 'sdk-load-failed',
+      message: originBlockedMessage || 'Could not load OneSignal push service. Check your connection and try again.',
+    };
   }
 
   await OneSignal.login(uid);

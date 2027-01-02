@@ -292,6 +292,7 @@ function App() {
   );
   const [authStartMode, setAuthStartMode] = useState('signin');
   const [authNotice, setAuthNotice] = useState('');
+  const [showAuthFromCatalogue, setShowAuthFromCatalogue] = useState(false);
   const [currentRole, setCurrentRole] = useState(INITIAL_ROLE);
   const [currentOwner, setCurrentOwner] = useState('O1');
   const [currentGuestClient, setCurrentGuestClient] = useState('G1');
@@ -4871,8 +4872,12 @@ if (activeView === 'client-calendar') return <CalendarView mode="client" listing
   const openAuthFromCatalogue = (mode = 'signin') => {
     setAuthStartMode(mode === 'signup' ? 'signup' : 'signin');
     setAuthNotice('');
+    setShowAuthFromCatalogue(true);
     clearCatalogueFromUrl();
     setDemoMode(false);
+    if (authSession) {
+      signOut();
+    }
   };
   if (sharedCatalogueToken) {
     return (
@@ -4885,8 +4890,6 @@ if (activeView === 'client-calendar') return <CalendarView mode="client" listing
         isBookmarked={isBookmarked}
         onSignIn={() => openAuthFromCatalogue('signin')}
         onSignUp={() => openAuthFromCatalogue('signup')}
-        isSignedIn={Boolean(authSession)}
-        onOpenApp={clearCatalogueFromUrl}
       />
     );
   }
@@ -4945,17 +4948,19 @@ if (activeView === 'client-calendar') return <CalendarView mode="client" listing
       />
     );
   }
-  if (!isTestEnv && !demoMode && !authSession) {
+  if (showAuthFromCatalogue || (!isTestEnv && !demoMode && !authSession)) {
     return (
       <AuthScreen
         key={authStartMode}
         startMode={authStartMode}
         notice={authNotice}
         onAuthenticated={(session) => {
+          setShowAuthFromCatalogue(false);
           setAuthNotice('');
           acceptSession(session);
         }}
         onContinueDemo={() => {
+          setShowAuthFromCatalogue(false);
           setAuthNotice('');
           setDemoMode(true);
           setAuthSession(false);

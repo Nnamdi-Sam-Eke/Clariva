@@ -12,8 +12,6 @@ function PublicListingModal({
   onClose,
   onSignIn,
   onSignUp,
-  isSignedIn,
-  onOpenApp,
 }) {
   const [photoIdx, setPhotoIdx] = useState(0);
 
@@ -140,23 +138,15 @@ function PublicListingModal({
           )}
 
           <div className="shared-listing-cta-row">
-            {isSignedIn && onOpenApp ? (
-              <button type="button" className="btn btn-primary" onClick={onOpenApp}>
-                Open in Clariva
+            {onSignUp && (
+              <button type="button" className="btn btn-primary" onClick={onSignUp}>
+                Sign up to book
               </button>
-            ) : (
-              <>
-                {onSignUp && (
-                  <button type="button" className="btn btn-primary" onClick={onSignUp}>
-                    Sign up to book
-                  </button>
-                )}
-                {onSignIn && (
-                  <button type="button" className="btn btn-ghost" onClick={onSignIn}>
-                    Sign in
-                  </button>
-                )}
-              </>
+            )}
+            {onSignIn && (
+              <button type="button" className="btn btn-ghost" onClick={onSignIn}>
+                Sign in
+              </button>
             )}
           </div>
         </div>
@@ -174,8 +164,6 @@ export default function SharedCataloguePage({
   isBookmarked,
   onSignIn,
   onSignUp,
-  isSignedIn = false,
-  onOpenApp,
 }) {
   const [selectedId, setSelectedId] = useState(null);
   const sharer = catalogue?.sharer || null;
@@ -194,25 +182,17 @@ export default function SharedCataloguePage({
             <span>Shared property catalogue</span>
           </div>
         </div>
-        {(isSignedIn ? onOpenApp : (onSignIn || onSignUp)) && (
+        {(onSignIn || onSignUp) && (
           <div className="shared-catalogue-auth-actions">
-            {isSignedIn && onOpenApp ? (
-              <button type="button" className="btn btn-primary" onClick={onOpenApp}>
-                Back to Clariva
+            {onSignIn && (
+              <button type="button" className="btn btn-ghost" onClick={onSignIn}>
+                Sign in
               </button>
-            ) : (
-              <>
-                {onSignIn && (
-                  <button type="button" className="btn btn-ghost" onClick={onSignIn}>
-                    Sign in
-                  </button>
-                )}
-                {onSignUp && (
-                  <button type="button" className="btn btn-primary" onClick={onSignUp}>
-                    Sign up
-                  </button>
-                )}
-              </>
+            )}
+            {onSignUp && (
+              <button type="button" className="btn btn-primary" onClick={onSignUp}>
+                Sign up
+              </button>
             )}
           </div>
         )}
@@ -268,34 +248,24 @@ export default function SharedCataloguePage({
         </p>
       )}
 
-      {(isSignedIn ? onOpenApp : (onSignIn || onSignUp)) && !loading && (
+      {(onSignIn || onSignUp) && !loading && (
         <section className="card shared-catalogue-cta" aria-label="Join Clariva">
           <div className="shared-catalogue-cta-copy">
-            <strong>{isSignedIn ? 'Manage your portfolio in Clariva' : 'New to Clariva?'}</strong>
+            <strong>New to Clariva?</strong>
             <p>
-              {isSignedIn
-                ? 'Return to your workspace to manage bookings, listings, and messages.'
-                : 'Create a free account to book stays, message hosts directly, or share your own property catalogue.'}
+              Create a free account to book stays, message hosts directly, or share your own property catalogue.
             </p>
           </div>
           <div className="shared-catalogue-auth-actions">
-            {isSignedIn && onOpenApp ? (
-              <button type="button" className="btn btn-primary" onClick={onOpenApp}>
-                Back to Clariva
+            {onSignUp && (
+              <button type="button" className="btn btn-primary" onClick={onSignUp}>
+                Create free account
               </button>
-            ) : (
-              <>
-                {onSignUp && (
-                  <button type="button" className="btn btn-primary" onClick={onSignUp}>
-                    Create free account
-                  </button>
-                )}
-                {onSignIn && (
-                  <button type="button" className="btn btn-ghost" onClick={onSignIn}>
-                    Sign in
-                  </button>
-                )}
-              </>
+            )}
+            {onSignIn && (
+              <button type="button" className="btn btn-ghost" onClick={onSignIn}>
+                Sign in
+              </button>
             )}
           </div>
         </section>
@@ -309,8 +279,6 @@ export default function SharedCataloguePage({
         onClose={() => setSelectedId(null)}
         onSignIn={onSignIn}
         onSignUp={onSignUp}
-        isSignedIn={isSignedIn}
-        onOpenApp={onOpenApp}
       />
     </main>
   );
