@@ -91,6 +91,45 @@ describe('auth helpers', () => {
     expect(Number.isNaN(Date.parse(saved.termsAcceptedAt))).toBe(false);
   });
 
+  it('links a newly signed-up agent account to the inviting owner when subagentInvite is provided', async () => {
+    const user = { uid: 'sub-uid-2', email: 'subagent2@test.com' };
+    mockCreateUser.mockResolvedValue({ user });
+    mockUpdateProfile.mockResolvedValue(undefined);
+    mockUpsertUserProfile.mockResolvedValue(undefined);
+    mockGetUserProfile.mockResolvedValue({
+      id: 'sub-uid-2',
+      role: 'agent',
+      agentProfileId: 'sub-uid-2',
+      isSubagent: true,
+      linkedOwnerId: 'owner-1',
+    });
+    const { signUp } = await import('./auth');
+    await signUp({
+      email: 'subagent2@test.com',
+      password: 'secret12',
+      name: 'Second Agent',
+      role: 'owner', // must be forced to agent when subagentInvite is passed
+      subagentInvite: {
+        token: 'abcdef0123456789abcdef0123456789',
+        ownerProfileId: 'owner-1',
+        ownerUid: 'owner-uid-1',
+        ownerName: 'Adaeze',
+      },
+    });
+    expect(mockUpsertUserProfile).toHaveBeenCalledWith(
+      'sub-uid-2',
+      expect.objectContaining({
+        role: 'agent',
+        agentProfileId: 'sub-uid-2',
+        isSubagent: true,
+        linkedOwnerId: 'owner-1',
+        linkedOwnerUid: 'owner-uid-1',
+        linkedOwnerName: 'Adaeze',
+        subagentInviteToken: 'abcdef0123456789abcdef0123456789',
+      }),
+    );
+  });
+
   it('links field accounts to their profile ID for task assignments', async () => {
     const user = { uid: 'field-uid', email: 'field@test.com' };
     mockCreateUser.mockResolvedValue({ user });

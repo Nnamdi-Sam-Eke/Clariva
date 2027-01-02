@@ -48,13 +48,15 @@ function OwnerDashboardTasks({ tasks, go }) {
 export function OwnerDashboardView({ context }) {
   const {
     ownerById, currentOwner, ownerListings, ownerReservations, pendingOwnerRequests = [],
-    go, activateSubagent, subagents = [], ownerTasks = [], listingById,
+    go, activateSubagent, startLinkedSubagentSignup, isCloudAccount = false, subagents = [], ownerTasks = [], listingById,
   } = context;
 
   const [showSubagentModal, setShowSubagentModal] = useState(false);
   const [mode, setMode] = useState('existing'); // 'existing' | 'new'
   const [newName, setNewName] = useState('');
   const [newEmail, setNewEmail] = useState('');
+  const [subagentBusy, setSubagentBusy] = useState(false);
+  const [subagentError, setSubagentError] = useState('');
 
   const owner = ownerById(currentOwner);
   const props = ownerListings;
@@ -67,12 +69,27 @@ export function OwnerDashboardView({ context }) {
   const pending = sumByCurrency(ownerReservations.filter((r) => r.paidStatus !== 'Paid'), (r) => r.paid, currencyOfStay);
   const confirmedStays = ownerReservations.filter((reservation) => reservation.status === 'confirmed').length;
   const openTasks = ownerTasks.filter((task) => task.ownerId === currentOwner && !task.done).length;
-  const matchingSubagents = (subagents || []).filter((s) => s && s.linkedOwnerId === currentOwner);
+  const matchingSubagents = (subagents || []).filter((s) => s && s.linkedOwnerId === currentOwner && (!isCloudAccount || s.mode !== 'linked-account'));
   const existingSubagent = matchingSubagents.length
     ? [...matchingSubagents].sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')))[0]
     : null;
 
-  const handleActivate = () => {
+  const handleActivate = async () => {
+    setSubagentError('');
+    if (mode === 'new' && isCloudAccount && startLinkedSubagentSignup) {
+      setSubagentBusy(true);
+      try {
+        await startLinkedSubagentSignup();
+        setShowSubagentModal(false);
+        setNewName('');
+        setNewEmail('');
+      } catch (err) {
+        setSubagentError(err?.message || 'Could not start linked Agent account setup.');
+      } finally {
+        setSubagentBusy(false);
+      }
+      return;
+    }
     const result = mode === 'existing'
       ? activateSubagent?.({ useExistingDetails: true })
       : activateSubagent?.({
@@ -114,7 +131,8 @@ export function OwnerDashboardView({ context }) {
             className="btn btn-primary"
             type="button"
             onClick={() => {
-              setMode(existingSubagent ? 'existing' : 'new');
+              setSubagentError('');
+              setMode(existingSubagent || isCloudAccount ? 'existing' : 'new');
               setNewName(existingSubagent?.name || owner?.name || '');
               setNewEmail(existingSubagent?.email || '');
               setShowSubagentModal(true);
@@ -216,8 +234,8 @@ export function OwnerDashboardView({ context }) {
                   <strong>Use my current details</strong>
                   <div className="readonly-note">
                     {existingSubagent
-                      ? `Continue as “${existingSubagent.name}”`
-                      : `Create Sub-agent profile as “${owner?.name || 'Owner'}”`}
+                      ? `Continue as “${existingSubagent.name}”${isCloudAccount ? ' (linked Agent profile saved in Firestore)' : ''}`
+                      : `Create linked Agent profile as “${owner?.name || 'Owner'}”${isCloudAccount ? ' using your same name & email' : ''}`}
                   </div>
                 </span>
               </label>
@@ -231,12 +249,22 @@ export function OwnerDashboardView({ context }) {
                 />
                 <span>
                   <strong>Create new Subagent details</strong>
-                  <div className="readonly-note">Choose a different display name (still linked to your owner account)</div>
+                  <div className="readonly-note">
+                    {isCloudAccount
+                      ? 'Open a fresh sign-up screen with role set to Agent using a different email, linked to your Owner account'
+                      : 'Choose a different display name (still linked to your owner account)'}
+                  </div>
                 </span>
               </label>
             </div>
 
-            {mode === 'new' && (
+            {mode === 'new' && isCloudAccount && (
+              <div className="readonly-note" style={{ marginBottom: 16, padding: '10px 12px', borderRadius: 8, background: 'var(--bg, #f6f4ef)' }}>
+                You will be signed out of this Owner session to register the new Agent account with its own email and password. Both accounts will be linked by your owner ID automatically.
+              </div>
+            )}
+
+            {mode === 'new' && !isCloudAccount && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 16 }}>
                 <label>
                   <span className="readonly-note">Display name</span>
@@ -262,12 +290,24 @@ export function OwnerDashboardView({ context }) {
               </div>
             )}
 
+            {subagentError && (
+              <div role="alert" className="app-alert" style={{ marginBottom: 12 }}>
+                {subagentError}
+              </div>
+            )}
+
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-              <button className="btn btn-ghost" type="button" onClick={() => setShowSubagentModal(false)}>
+              <button className="btn btn-ghost" type="button" disabled={subagentBusy} onClick={() => setShowSubagentModal(false)}>
                 Cancel
               </button>
-              <button className="btn btn-primary" type="button" onClick={handleActivate}>
-                {mode === 'existing' && existingSubagent ? 'Switch to Subagent' : 'Activate Subagent'}
+              <button className="btn btn-primary" type="button" disabled={subagentBusy} onClick={handleActivate}>
+                {subagentBusy
+                  ? 'Please wait…'
+                  : mode === 'new' && isCloudAccount
+                    ? 'Continue to create Agent account'
+                    : mode === 'existing' && existingSubagent
+                      ? 'Switch to Subagent'
+                      : 'Activate Subagent'}
               </button>
             </div>
           </div>

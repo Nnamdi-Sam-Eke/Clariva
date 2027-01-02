@@ -243,7 +243,18 @@ service cloud.firestore {
     match /users/{userId} {
       allow read: if signedIn() && userId == uid();
       allow create: if signedIn() && userId == uid()
-        && request.resource.data.role in ['owner', 'agent', 'client', 'field'];
+        && request.resource.data.role in ['owner', 'agent', 'client', 'field']
+        && (
+          !('linkedOwnerId' in request.resource.data)
+          || (
+            request.resource.data.role == 'agent'
+            && request.resource.data.get('subagentInviteToken', '') is string
+            && request.resource.data.subagentInviteToken.size() >= 16
+            && get(/databases/$(database)/documents/subagentInvites/$(request.resource.data.subagentInviteToken)).data.status == 'pending'
+            && get(/databases/$(database)/documents/subagentInvites/$(request.resource.data.subagentInviteToken)).data.ownerProfileId == request.resource.data.linkedOwnerId
+            && get(/databases/$(database)/documents/subagentInvites/$(request.resource.data.subagentInviteToken)).data.ownerUid == request.resource.data.get('linkedOwnerUid', '')
+          )
+        );
       allow update: if verified() && userId == uid() && validUserUpdate();
       allow delete: if false;
 
@@ -556,6 +567,43 @@ service cloud.firestore {
       allow update: if verified() && isOwner()
         && resource.data.linkedOwnerId == ownerProfileId()
         && request.resource.data.linkedOwnerId == ownerProfileId();
+    }
+
+    // ——— Linked sub-agent account invites (second real Firebase Auth account with role 'agent') ———
+    match /subagentInvites/{token} {
+      allow get: if signedIn();
+      allow list: if verified() && isOwner() && resource.data.ownerProfileId == ownerProfileId();
+      allow create: if verified() && isOwner()
+        && request.resource.data.ownerUid == uid()
+        && request.resource.data.ownerProfileId == ownerProfileId()
+        && request.resource.data.token == token
+        && request.resource.data.token is string
+        && request.resource.data.token.size() >= 16
+        && request.resource.data.status == 'pending'
+        && request.resource.data.ownerName is string
+        && request.resource.data.ownerName.size() <= 120
+        && !('email' in request.resource.data)
+        && !('ownerEmail' in request.resource.data);
+      allow update: if verified() && (
+        (isOwner()
+          && resource.data.ownerProfileId == ownerProfileId()
+          && resource.data.status == 'pending'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+          && request.resource.data.status == 'revoked')
+        || (isAgent()
+          && resource.data.status == 'pending'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status', 'acceptedByUid', 'acceptedByAgentId', 'acceptedByName', 'acceptedAt',
+          ])
+          && request.resource.data.status == 'accepted'
+          && request.resource.data.ownerProfileId == resource.data.ownerProfileId
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && request.resource.data.acceptedByUid == uid()
+          && request.resource.data.acceptedByAgentId == agentProfileId()
+          && request.resource.data.acceptedByName is string
+          && request.resource.data.acceptedByName.size() <= 120)
+      );
+      allow delete: if false;
     }
 
     // ——— Owner <-> agent management links (direct Spark writes) ———

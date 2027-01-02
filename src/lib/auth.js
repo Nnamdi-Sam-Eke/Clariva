@@ -32,21 +32,32 @@ export function routeSession(session) {
  * `termsVersion` records which Terms and Privacy Policy the person agreed to, and when.
  */
 export async function signUp({
-  email, password, name, role = 'owner', termsVersion,
+  email, password, name, role = 'owner', termsVersion, subagentInvite = null,
 }) {
+  const effectiveRole = subagentInvite ? 'agent' : role;
   const cred = await createUserWithEmailAndPassword(auth, email, password);
   const uid = cred.user.uid;
   if (name) {
     await updateProfile(cred.user, { displayName: name });
   }
+  const linkFields = (effectiveRole === 'agent' && subagentInvite?.token && subagentInvite?.ownerProfileId && subagentInvite?.ownerUid)
+    ? {
+      isSubagent: true,
+      linkedOwnerId: subagentInvite.ownerProfileId,
+      linkedOwnerUid: subagentInvite.ownerUid,
+      linkedOwnerName: subagentInvite.ownerName || 'Owner',
+      subagentInviteToken: subagentInvite.token,
+    }
+    : {};
   await upsertUserProfile(uid, {
     email,
     name: name || email.split('@')[0],
-    role, // 'agent' | 'owner' | 'client' | 'field' | 'subagent'
-    ...(role === 'agent' ? { agentProfileId: uid } : {}),
-    ...(role === 'owner' ? { ownerProfileId: uid } : {}),
-    ...(role === 'client' ? { guestProfileId: uid } : {}),
-    ...(role === 'field' ? { fieldProfileId: uid } : {}),
+    role: effectiveRole, // 'agent' | 'owner' | 'client' | 'field' | 'subagent'
+    ...(effectiveRole === 'agent' ? { agentProfileId: uid } : {}),
+    ...(effectiveRole === 'owner' ? { ownerProfileId: uid } : {}),
+    ...(effectiveRole === 'client' ? { guestProfileId: uid } : {}),
+    ...(effectiveRole === 'field' ? { fieldProfileId: uid } : {}),
+    ...linkFields,
     createdAt: new Date().toISOString(),
     ...(termsVersion ? { termsVersion, termsAcceptedAt: new Date().toISOString() } : {}),
   });

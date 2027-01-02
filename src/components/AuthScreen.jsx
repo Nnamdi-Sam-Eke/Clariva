@@ -15,14 +15,20 @@ const ROLES = [
  * `startMode` opens on sign-up, and `notice` explains why the person is here.
  */
 export default function AuthScreen({
-  onAuthenticated, onContinueDemo, lockedRole = '', startMode = 'signin', notice = '',
+  onAuthenticated,
+  onContinueDemo,
+  lockedRole = '',
+  startMode = 'signin',
+  notice = '',
+  subagentInvite = null,
+  onCancel = null,
 }) {
   const [mode, setMode] = useState(startMode); // signin | signup | reset
   const [resetSent, setResetSent] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
-  const [role, setRole] = useState(lockedRole || 'owner');
+  const [role, setRole] = useState(subagentInvite ? 'agent' : (lockedRole || 'owner'));
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [agreed, setAgreed] = useState(false);
@@ -49,7 +55,12 @@ export default function AuthScreen({
       }
       const result = mode === 'signup'
         ? await signUp({
-          email: email.trim(), password, name: name.trim(), role, termsVersion: LEGAL_VERSION,
+          email: email.trim(),
+          password,
+          name: name.trim(),
+          role: subagentInvite ? 'agent' : role,
+          termsVersion: LEGAL_VERSION,
+          ...(subagentInvite ? { subagentInvite } : {}),
         })
         : await signIn({ email: email.trim(), password });
       onAuthenticated?.(result);
@@ -117,7 +128,7 @@ export default function AuthScreen({
                   autoComplete="name"
                 />
               </label>
-              {!lockedRole && (
+              {!lockedRole && !subagentInvite ? (
                 <label className="auth-field">
                   <span className="readonly-note">Role</span>
                   <select
@@ -130,7 +141,11 @@ export default function AuthScreen({
                     ))}
                   </select>
                 </label>
-              )}
+              ) : subagentInvite ? (
+                <div className="readonly-note" style={{ padding: '8px 10px', borderRadius: 8, background: 'var(--bg, #f6f4ef)' }}>
+                  Role: <strong>Agent</strong> (linked to {subagentInvite.ownerName || 'Owner'}’s account)
+                </div>
+              ) : null}
             </>
           )}
 
@@ -217,6 +232,16 @@ export default function AuthScreen({
             </div>
           )}
         </div>
+
+        {onCancel && (
+          <button
+            type="button"
+            className="btn btn-ghost auth-demo-btn"
+            onClick={onCancel}
+          >
+            Back to normal sign in
+          </button>
+        )}
 
         {onContinueDemo && (
           <button

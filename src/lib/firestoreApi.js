@@ -45,6 +45,10 @@ import {
   submitReviewResponseDirect,
   submitStayReviewDirect,
   updateReservationDirect,
+  createSubagentInviteDirect,
+  getSubagentInviteDirect,
+  acceptSubagentInviteDirect,
+  listSubagentInvitesForOwnerDirect,
 } from './sparkDirectApi';
 
 // ——— Users / profiles ———
@@ -773,3 +777,9 @@ export function watchScheduledMessages({ role, uid, profileId, onChange, onError
   }
   return watchMany(queries, { subscribe: onSnapshot, map: (entry) => ({ id: entry.id, ...entry.data }) }, onChange, onError);
 }
+
+// ——— Linked sub-agent account invites (direct Firestore on Spark) ———
+export const createSubagentInviteCloud = createSubagentInviteDirect;
+export const getSubagentInviteCloud = getSubagentInviteDirect;
+export const acceptSubagentInviteCloud = acceptSubagentInviteDirect;
+export const listSubagentInvitesForOwnerCloud = listSubagentInvitesForOwnerDirect;

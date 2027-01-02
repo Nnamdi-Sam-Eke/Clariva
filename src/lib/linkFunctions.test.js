@@ -47,6 +47,10 @@ vi.mock('./sparkDirectApi', () => ({
   deliverScheduledMessageDirect: makeDirect('deliverScheduledMessage'),
   getFieldWorkspaceDirect: makeDirect('getFieldWorkspace'),
   deleteMyAccountDirect: makeDirect('deleteMyAccount'),
+  createSubagentInviteDirect: makeDirect('createSubagentInvite'),
+  getSubagentInviteDirect: makeDirect('getSubagentInvite'),
+  acceptSubagentInviteDirect: makeDirect('acceptSubagentInvite'),
+  listSubagentInvitesForOwnerDirect: makeDirect('listSubagentInvitesForOwner'),
 }));
 vi.mock('./firebase', () => ({
   auth: {}, db: {},

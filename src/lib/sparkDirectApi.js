@@ -938,3 +938,79 @@ export async function deleteMyAccountDirect() {
   }
   return { ok: true };
 }
+
+// ——— Linked sub-agent account invites (second real Firebase Auth account with role 'agent') ———
+export async function createSubagentInviteDirect({ ownerName = '' } = {}) {
+  const actor = await requireActor();
+  if (actor.role !== 'owner') throw new Error('Only owners can create a linked sub-agent account.');
+  const token = randomToken(32);
+  const createdAt = nowIso();
+  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+  const safeName = String(ownerName || actor.name || 'Owner').trim().slice(0, 120) || 'Owner';
+  const payload = {
+    token,
+    ownerUid: actor.uid,
+    ownerProfileId: actor.profileId,
+    ownerName: safeName,
+    status: 'pending',
+    createdAt,
+    expiresAt,
+  };
+  await setDoc(doc(db, COLLECTIONS.subagentInvites, token), payload);
+  return payload;
+}
+
+export async function getSubagentInviteDirect(token) {
+  const clean = String(token || '').trim();
+  if (!clean || clean.length < 16) return null;
+  const snap = await getDoc(doc(db, COLLECTIONS.subagentInvites, clean));
+  if (!snap.exists()) return null;
+  const data = snap.data() || {};
+  if (data.status !== 'pending') return null;
+  if (data.expiresAt && Date.parse(data.expiresAt) < Date.now()) return null;
+  return { id: snap.id, ...data };
+}
+
+export async function acceptSubagentInviteDirect(token) {
+  const actor = await requireActor();
+  if (actor.role !== 'agent') throw new Error('Only an agent account can accept a sub-agent link.');
+  const clean = String(token || '').trim();
+  if (!clean || clean.length < 16) throw new Error('Invalid sub-agent link token.');
+  const ref = doc(db, COLLECTIONS.subagentInvites, clean);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) throw new Error('Sub-agent invite link was not found.');
+  const data = snap.data() || {};
+  if (data.status !== 'pending') return { id: snap.id, ...data };
+  if (data.expiresAt && Date.parse(data.expiresAt) < Date.now()) {
+    throw new Error('This sub-agent invite link has expired.');
+  }
+  const acceptedAt = nowIso();
+  const acceptedByName = String(actor.name || 'Sub-agent').trim().slice(0, 120) || 'Sub-agent';
+  await updateDoc(ref, {
+    status: 'accepted',
+    acceptedByUid: actor.uid,
+    acceptedByAgentId: actor.profileId,
+    acceptedByName,
+    acceptedAt,
+  });
+  return {
+    id: snap.id,
+    ...data,
+    status: 'accepted',
+    acceptedByUid: actor.uid,
+    acceptedByAgentId: actor.profileId,
+    acceptedByName,
+    acceptedAt,
+  };
+}
+
+export async function listSubagentInvitesForOwnerDirect(ownerProfileId) {
+  const actor = await requireActor();
+  if (actor.role !== 'owner') return [];
+  const targetOwnerId = ownerProfileId || actor.profileId;
+  const q = query(collection(db, COLLECTIONS.subagentInvites), where('ownerProfileId', '==', targetOwnerId));
+  const snap = await getDocs(q);
+  return snap.docs.map((entry) => ({ id: entry.id, ...entry.data() }));
+}
+
+

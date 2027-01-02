@@ -39,6 +39,7 @@ export default function TopBar({
   profilePhotoURL = '',
   profileEmail = '',
   returnToOwnerPortal = null,
+  linkedOwnerName = '',
   onOpenProfile,
   onOpenSettings = null,
   onSignOut = null,
@@ -235,13 +236,15 @@ export default function TopBar({
         <div className="sync-pill" id="context-pill">
           {isOperatingAsSubagent
             ? 'Operating as Sub-agent'
-            : currentRole === 'agent'
-              ? 'Channels synced · 2m ago'
-              : currentRole === 'field'
-                ? 'Synced with office'
-                : currentRole === 'owner'
-                  ? 'Owner portal'
-                  : 'Guest view'}
+            : linkedOwnerName && currentRole === 'agent'
+              ? `Agent · linked to ${linkedOwnerName}`
+              : currentRole === 'agent'
+                ? 'Channels synced · 2m ago'
+                : currentRole === 'field'
+                  ? 'Synced with office'
+                  : currentRole === 'owner'
+                    ? 'Owner portal'
+                    : 'Guest view'}
         </div>
         {isOperatingAsSubagent && returnToOwnerPortal && (
           <button
@@ -311,6 +314,17 @@ export default function TopBar({
                   </button>
                 )}
                 <div className="avatar-menu-divider" />
+                {linkedOwnerName && currentRole === 'agent' && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="avatar-menu-item"
+                    onClick={() => { setMenuOpen(false); onSignOut(); }}
+                  >
+                    <Icon name="chevronLeft" />
+                    <span>Switch account</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   role="menuitem"

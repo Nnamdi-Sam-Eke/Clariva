@@ -71,4 +71,5 @@ export const COLLECTIONS = {
   partnerOffers: 'partnerOffers',
   sharedCatalogues: 'sharedCatalogues',
   scheduledMessages: 'scheduledMessages',
+  subagentInvites: 'subagentInvites',
 };

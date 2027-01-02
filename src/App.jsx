@@ -144,6 +144,9 @@ import {
   deleteScheduledMessage,
   deliverScheduledMessage,
   watchScheduledMessages,
+  createSubagentInviteCloud,
+  acceptSubagentInviteCloud,
+  listSubagentInvitesForOwnerCloud,
 } from './lib/firestoreApi';
 import { resolveCloudQueryScope, resolveOwnerSubagent } from './lib/cloudRoleScope';
 import {
@@ -304,6 +307,16 @@ function App() {
   const [authStartMode, setAuthStartMode] = useState('signin');
   const [authNotice, setAuthNotice] = useState('');
   const [showAuthFromCatalogue, setShowAuthFromCatalogue] = useState(false);
+  const [pendingSubagentInvite, setPendingSubagentInvite] = useState(() => {
+    try {
+      const saved = window.sessionStorage.getItem('clariva.pending-subagent-invite.v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed.token === 'string' && parsed.ownerProfileId && parsed.ownerUid) return parsed;
+      }
+    } catch { /* ignore */ }
+    return null;
+  });
   const [currentRole, setCurrentRole] = useState(INITIAL_ROLE);
   const [currentOwner, setCurrentOwner] = useState('O1');
   const [currentGuestClient, setCurrentGuestClient] = useState('G1');
@@ -1170,6 +1183,66 @@ function App() {
     return [...seen.values()];
   }, [cloudWorkspaceEnabled, fieldLinks]);
   const fieldStaffLookup = useCallback((id) => linkedStaff.find((staff) => staff.id === id) || fieldStaffById(id) || extraStaff.find((staff) => staff.id === id), [extraStaff, linkedStaff]);
+  // When a newly created linked Agent account verifies its email and enters the workspace, mark its invite accepted.
+  useEffect(() => {
+    if (!cloudWorkspaceEnabled || !authSession?.user?.uid) return;
+    const token = authSession?.profile?.subagentInviteToken;
+    if (signedInRoleForSave !== 'agent' || !token) return;
+    if (window.sessionStorage.getItem(`clariva.accepted-subagent-invite.${token}`) === '1') return;
+    acceptSubagentInviteCloud(token)
+      .then(() => {
+        try {
+          window.sessionStorage.setItem(`clariva.accepted-subagent-invite.${token}`, '1');
+          window.sessionStorage.removeItem('clariva.pending-subagent-invite.v1');
+        } catch { /* ignore */ }
+        setPendingSubagentInvite(null);
+        setStatusMessage(`Your Agent account is now linked to ${authSession.profile?.linkedOwnerName || 'the owner'}’s account.`);
+      })
+      .catch((err) => {
+        console.warn('Sub-agent invite acceptance warning:', err?.code || err?.message);
+      });
+  }, [authSession, cloudWorkspaceEnabled, signedInRoleForSave]);
+
+  // When a signed-in Owner opens their workspace, discover any accepted second Agent accounts and show them in subagents.
+  useEffect(() => {
+    if (!cloudWorkspaceEnabled || signedInRoleForSave !== 'owner' || !signedInOwnerProfileId || !authSession?.user?.uid) return undefined;
+    let active = true;
+    listSubagentInvitesForOwnerCloud(signedInOwnerProfileId)
+      .then((items) => {
+        if (!active || !Array.isArray(items)) return;
+        const accepted = items.filter((item) => item && item.status === 'accepted' && item.acceptedByAgentId);
+        if (!accepted.length) return;
+        setSubagents((prev) => {
+          const list = Array.isArray(prev) ? prev : [];
+          let changed = false;
+          const next = [...list];
+          accepted.forEach((invite) => {
+            if (!next.some((item) => item.id === invite.acceptedByAgentId)) {
+              changed = true;
+              next.push({
+                id: invite.acceptedByAgentId,
+                agentUid: invite.acceptedByUid || '',
+                name: invite.acceptedByName || 'Linked Agent',
+                role: 'agent',
+                isSubagent: true,
+                mode: 'linked-account',
+                linkedOwnerId: signedInOwnerProfileId,
+                linkedOwnerUid: authSession.user.uid,
+                email: null,
+                createdAt: invite.acceptedAt || invite.createdAt || new Date().toISOString(),
+                updatedAt: invite.acceptedAt || invite.createdAt || new Date().toISOString(),
+              });
+            }
+          });
+          return changed ? next : prev;
+        });
+      })
+      .catch((err) => {
+        console.warn('Sub-agent invite sync warning:', err?.code || err?.message);
+      });
+    return () => { active = false; };
+  }, [authSession?.user?.uid, cloudWorkspaceEnabled, setSubagents, signedInOwnerProfileId, signedInRoleForSave]);
+
   // Owners assign jobs to workers on their own team only.
   useEffect(() => {
     if (cloudWorkspaceEnabled && cloudDataRole === 'owner') {
@@ -1331,21 +1404,47 @@ function App() {
   const isOperatingAsSubagent = currentRole === 'agent' && Boolean(currentAgentRecord?.isSubagent);
 
   const activateSubagent = useCallback(({ useExistingDetails = true, name, email } = {}) => {
-    const ownerId = (cloudWorkspaceEnabled && signedInRoleForSave === 'owner' && signedInOwnerProfileId)
-      ? signedInOwnerProfileId
-      : currentOwner;
+    const isCloudOwner = cloudWorkspaceEnabled && signedInRoleForSave === 'owner' && Boolean(signedInOwnerProfileId);
+    const ownerId = isCloudOwner ? signedInOwnerProfileId : currentOwner;
     const owner = ownerByIdFull(ownerId)
       || ownerById(ownerId)
-      || (cloudWorkspaceEnabled && signedInRoleForSave === 'owner'
+      || (isCloudOwner
         ? (cloudUserProfile || authSession?.profile || { id: ownerId, name: authSession?.user?.displayName || 'Owner' })
         : null);
     if (!owner) return null;
 
     const ownerDisplayName = owner.name || owner.displayName || authSession?.user?.displayName || 'Owner';
-    const existing = resolveOwnerSubagent(subagents, ownerId);
+    const ownerEmail = isCloudOwner ? (authSession?.user?.email || owner.email || null) : (owner.email || null);
+    const sameAccountList = isCloudOwner
+      ? (subagents || []).filter((item) => item && item.mode !== 'linked-account')
+      : subagents;
+    const existing = resolveOwnerSubagent(sameAccountList, ownerId);
     const nowIso = new Date().toISOString();
 
     if (existing && useExistingDetails) {
+      if (isCloudOwner) {
+        const synced = {
+          ...existing,
+          name: existing.name || ownerDisplayName,
+          email: existing.email || ownerEmail,
+          role: 'agent',
+          isSubagent: true,
+          mode: 'same-account',
+          linkedOwnerId: ownerId,
+          linkedOwnerUid: authSession?.user?.uid || '',
+          ...(owner.location ? { location: owner.location } : {}),
+          ...(owner.bio ? { bio: owner.bio } : {}),
+          ...(owner.photoURL ? { photoURL: owner.photoURL } : {}),
+          updatedAt: nowIso,
+        };
+        setSubagents((prev) => {
+          const list = Array.isArray(prev) ? prev : [];
+          return list.map((item) => (item.id === synced.id ? synced : item));
+        });
+        if (authSession?.user?.uid) {
+          upsertUserProfile(authSession.user.uid, { linkedSubagentId: synced.id }).catch(() => {});
+        }
+      }
       setCurrentAgent(existing.id);
       setCurrentRole('agent');
       setDrawerStack([]);
@@ -1361,27 +1460,40 @@ function App() {
       ? {
         ...existing,
         name: displayName,
-        role: 'Sub-agent',
+        role: isCloudOwner ? 'agent' : 'Sub-agent',
         isSubagent: true,
+        ...(isCloudOwner ? { mode: 'same-account', linkedOwnerUid: authSession?.user?.uid || '' } : {}),
         linkedOwnerId: ownerId,
-        email: email === undefined ? (existing.email || null) : (email || null),
+        email: email === undefined ? (existing.email || ownerEmail || null) : (email || null),
+        ...(isCloudOwner && owner.location ? { location: owner.location } : {}),
+        ...(isCloudOwner && owner.bio ? { bio: owner.bio } : {}),
+        ...(isCloudOwner && owner.photoURL ? { photoURL: owner.photoURL } : {}),
         updatedAt: nowIso,
       }
       : {
-        id: `SA-${ownerId}-${Date.now().toString(36)}`,
+        id: isCloudOwner ? `SA-${ownerId}` : `SA-${ownerId}-${Date.now().toString(36)}`,
         name: displayName,
-        role: 'Sub-agent',
+        role: isCloudOwner ? 'agent' : 'Sub-agent',
         isSubagent: true,
+        ...(isCloudOwner ? { mode: 'same-account', linkedOwnerUid: authSession?.user?.uid || '' } : {}),
         linkedOwnerId: ownerId,
-        email: email || null,
+        email: email === undefined ? (ownerEmail || null) : (email || null),
+        ...(isCloudOwner && owner.location ? { location: owner.location } : {}),
+        ...(isCloudOwner && owner.bio ? { bio: owner.bio } : {}),
+        ...(isCloudOwner && owner.photoURL ? { photoURL: owner.photoURL } : {}),
         createdAt: nowIso,
         updatedAt: nowIso,
       };
     setSubagents((prev) => {
       const list = Array.isArray(prev) ? prev : [];
-      if (existing) return list.map((item) => (item.id === record.id ? record : item));
+      if (list.some((item) => item.id === record.id)) {
+        return list.map((item) => (item.id === record.id ? record : item));
+      }
       return [...list, record];
     });
+    if (isCloudOwner && authSession?.user?.uid) {
+      upsertUserProfile(authSession.user.uid, { linkedSubagentId: record.id }).catch(() => {});
+    }
     setCurrentAgent(record.id);
     setCurrentRole('agent');
     setDrawerStack([]);
@@ -1393,6 +1505,35 @@ function App() {
       : `Sub-agent profile created. You are now operating as ${displayName} with full agent capabilities.`);
     return record;
   }, [authSession, cloudUserProfile, cloudWorkspaceEnabled, currentOwner, ownerByIdFull, setActiveView, setCurrentAgent, setCurrentRole, setDrawerStack, setIsSidebarOpen, setProfileTarget, setStatusMessage, setSubagents, signedInOwnerProfileId, signedInRoleForSave, subagents]);
+
+  const startLinkedSubagentSignup = useCallback(async () => {
+    if (!cloudWorkspaceEnabled || signedInRoleForSave !== 'owner' || !authSession?.user?.uid) return false;
+    const ownerName = ownerByIdFull(signedInOwnerProfileId)?.name
+      || cloudUserProfile?.name
+      || authSession?.profile?.name
+      || authSession?.user?.displayName
+      || 'Owner';
+    const invite = await createSubagentInviteCloud({ ownerName });
+    const inviteMeta = {
+      token: invite.token,
+      ownerUid: invite.ownerUid,
+      ownerProfileId: invite.ownerProfileId,
+      ownerName: invite.ownerName,
+    };
+    try {
+      window.sessionStorage.setItem('clariva.pending-subagent-invite.v1', JSON.stringify(inviteMeta));
+    } catch { /* ignore */ }
+    setPendingSubagentInvite(inviteMeta);
+    setAuthStartMode('signup');
+    setAuthNotice(`Create a linked Agent account for ${invite.ownerName}. Use a different email address — both accounts will be linked automatically.`);
+    setDrawerStack([]);
+    setProfileTarget(null);
+    setEditDraft(null);
+    prevAuthUidRef.current = null;
+    setAuthSession(false);
+    await signOut();
+    return true;
+  }, [authSession, cloudUserProfile, cloudWorkspaceEnabled, ownerByIdFull, signedInOwnerProfileId, signedInRoleForSave]);
 
   const returnToOwnerPortal = useCallback(() => {
     const linkedOwnerId = currentAgentRecord?.linkedOwnerId || signedInOwnerProfileId || currentOwner;
@@ -4839,7 +4980,7 @@ function App() {
     notifPrefs, setNotifPrefs, shareCatalogueInChat, calendarAlerts, pushCalendarAlert,
     shareCatalogue: createCatalogueShareLink, canShareCatalogue,
     // Subagent
-    isOperatingAsSubagent, activateSubagent, returnToOwnerPortal, subagents, currentAgentRecord,
+    isOperatingAsSubagent, activateSubagent, startLinkedSubagentSignup, returnToOwnerPortal, subagents, currentAgentRecord,
     // Agent directory, hold requests, notices, iCal
     agentLinks, holdRequests, agentVisibleListings, requestAgentManagement, respondToAgentLink, cancelAgentLink,
     assignToOwnSubagent, respondToHold, cancelHoldRequest, openHoldRequest,
@@ -5419,15 +5560,24 @@ if (activeView === 'client-calendar') return <CalendarView mode="client" listing
   if (showAuthFromCatalogue || (!isTestEnv && !demoMode && !authSession)) {
     return (
       <AuthScreen
-        key={authStartMode}
-        startMode={authStartMode}
+        key={`${authStartMode}-${pendingSubagentInvite?.token || 'default'}`}
+        startMode={pendingSubagentInvite ? 'signup' : authStartMode}
         notice={authNotice}
+        subagentInvite={pendingSubagentInvite}
+        onCancel={pendingSubagentInvite ? () => {
+          try { window.sessionStorage.removeItem('clariva.pending-subagent-invite.v1'); } catch { /* ignore */ }
+          setPendingSubagentInvite(null);
+          setAuthStartMode('signin');
+          setAuthNotice('');
+        } : null}
         onAuthenticated={(session) => {
           setShowAuthFromCatalogue(false);
           setAuthNotice('');
           acceptSession(session);
         }}
         onContinueDemo={() => {
+          try { window.sessionStorage.removeItem('clariva.pending-subagent-invite.v1'); } catch { /* ignore */ }
+          setPendingSubagentInvite(null);
           setShowAuthFromCatalogue(false);
           setAuthNotice('');
           setDemoMode(true);
@@ -5482,6 +5632,7 @@ if (activeView === 'client-calendar') return <CalendarView mode="client" listing
         profilePhotoURL={topbarAuthProfile?.photoURL || topbarSavedProfile.photoURL}
         profileEmail={authSession?.user?.email || ''}
         returnToOwnerPortal={returnToOwnerPortal}
+        linkedOwnerName={cloudWorkspaceEnabled && signedInRoleForSave === 'agent' ? (cloudUserProfile?.linkedOwnerName || authSession?.profile?.linkedOwnerName || '') : ''}
         theme={theme}
         onToggleTheme={() => setTheme((current) => (current === 'dark' ? 'light' : 'dark'))}
         onOpenProfile={() => {

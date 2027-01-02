@@ -109,4 +109,13 @@ describe('firestore.rules stays narrow', () => {
     expect(text).toMatch(/allow read, delete: if verified\(\) && isOwner\(\) && resource.data.linkedOwnerId == ownerProfileId\(\)/);
     expect(text).not.toMatch(/isSubagent\(\)/);
   });
+
+  it('keeps linked sub-agent invites scoped, email-free, and verified on account creation', () => {
+    const invites = block('subagentInvites');
+    expect(invites).toMatch(/allow get: if signedIn\(\)/);
+    expect(invites).toMatch(/allow list: if verified\(\) && isOwner\(\)/);
+    expect(invites).toMatch(/!?\('ownerEmail' in request\.resource\.data\)/);
+    expect(invites).toMatch(/allow delete: if false/);
+    expect(block('users')).toMatch(/subagentInviteToken/);
+  });
 });
