@@ -281,3 +281,30 @@ describe('Sub-agent', () => {
     expect(screen.queryByRole('button', { name: 'View listing Apartment 4' })).toBeNull();
   });
 });
+
+describe('Scheduled messages navigation', () => {
+  it('opens Scheduled messages from sidebar and shortcuts in both Agent and Owner portals', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    // Agent sidebar item under Core
+    await user.click(screen.getByRole('button', { name: 'Scheduled messages' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Scheduled messages' })).toBeTruthy();
+
+    // Agent Inbox shortcut button
+    await user.click(screen.getByRole('button', { name: /^Inbox/ }));
+    const main = screen.getByRole('main');
+    await user.click(within(main).getByRole('button', { name: 'Scheduled messages' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Scheduled messages' })).toBeTruthy();
+
+    // Owner sidebar item and Notices shortcut button
+    await user.click(screen.getByRole('button', { name: 'Owner', exact: true }));
+    await user.click(screen.getByRole('button', { name: 'Scheduled messages' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Scheduled messages' })).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: 'Notices' }));
+    await user.click(within(screen.getByRole('main')).getByRole('button', { name: 'Scheduled messages' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Scheduled messages' })).toBeTruthy();
+  });
+});
+

@@ -415,7 +415,7 @@ export function TasksView({ context }) {
 }
 
 export function InboxView({ context }) {
-  const { conversationThreads = [], activeThreadGuest, guestById, setActiveThreadGuest, conversations, sendMessage, openThread, conversationSyncError, conversationSyncing, chatSyncMode } = context;
+  const { conversationThreads = [], activeThreadGuest, guestById, setActiveThreadGuest, conversations, sendMessage, openThread, conversationSyncError, conversationSyncing, chatSyncMode, go } = context;
   const guestId = activeThreadGuest;
   const replyInput = useRef(null);
 
@@ -442,7 +442,14 @@ export function InboxView({ context }) {
 
     return (
       <div className="view active">
-        <div className="page-head"><div><h1 className="page-title">Inbox</h1><div className="page-sub">Guest messages and reply history.</div></div></div>
+        <div className="page-head">
+          <div><h1 className="page-title">Inbox</h1><div className="page-sub">Guest messages and reply history.</div></div>
+          {go && (
+            <button type="button" className="btn btn-ghost" onClick={() => go('agent-scheduled')}>
+              Scheduled messages
+            </button>
+          )}
+        </div>
         {conversationSyncError && <div className="card" role="alert" style={{ marginBottom: 12, color: 'var(--danger, #b42318)' }}>{conversationSyncError}</div>}
         <div className="inbox-layout">
           <div className="thread-list" id="thread-list">

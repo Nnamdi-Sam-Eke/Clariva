@@ -111,6 +111,11 @@ export function OwnerNoticesView({ context }) {
             Send an important message to the agent managing your property. Notices go to agents only.
           </div>
         </div>
+        {go && (
+          <button type="button" className="btn btn-ghost" onClick={() => go('owner-scheduled')}>
+            Scheduled messages
+          </button>
+        )}
       </div>
 
       {noAgent && (
@@ -219,7 +224,7 @@ export function OwnerNoticesView({ context }) {
 
 export function AgentNoticesView({ context }) {
   const {
-    fmtDate, ownerById, listingById, receivedNoticesForAgent, updateNotice, replyNotice, markNoticesRead, openListing, agentById,
+    fmtDate, ownerById, listingById, receivedNoticesForAgent, updateNotice, replyNotice, markNoticesRead, openListing, agentById, go,
   } = context;
   const [tab, setTab] = useState('attention');
 
@@ -238,7 +243,14 @@ export function AgentNoticesView({ context }) {
           <h1 className="page-title">Notices</h1>
           <div className="page-sub">Important messages and requests from owners of homes you manage.</div>
         </div>
-        {unreadIds.length > 0 && <button className="btn btn-ghost" type="button" onClick={() => markNoticesRead(unreadIds)}>Mark all read ({unreadIds.length})</button>}
+        <div className="head-actions">
+          {go && (
+            <button type="button" className="btn btn-ghost" onClick={() => go('agent-scheduled')}>
+              Scheduled messages
+            </button>
+          )}
+          {unreadIds.length > 0 && <button className="btn btn-ghost" type="button" onClick={() => markNoticesRead(unreadIds)}>Mark all read ({unreadIds.length})</button>}
+        </div>
       </div>
 
       <div className="notice-tabs" role="tablist" aria-label="Notice groups">
