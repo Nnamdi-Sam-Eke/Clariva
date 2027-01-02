@@ -18,6 +18,34 @@ import { httpsCallable } from 'firebase/functions';
 import { auth, db, functions, storage } from './firebase';
 import { COLLECTIONS } from './collections';
 import { shareFor, startPolling, watchMany } from './watchHelpers';
+import {
+  acceptFieldInviteDirect,
+  answerPartnershipDirect,
+  cancelAgentLinkDirect,
+  changePartnershipDirect,
+  createFieldInviteDirect,
+  createReservationDirect,
+  decideReservationDirect,
+  deleteAgentReviewDirect,
+  deleteMyAccountDirect,
+  deleteScheduledMessageDirect,
+  getFieldInviteDirect,
+  getListingCalendarsDirect,
+  removeFieldLinkDirect,
+  replyToAgentReviewDirect,
+  requestAgentManagementDirect,
+  requestPartnershipDirect,
+  respondToAgentLinkDirect,
+  revokeFieldInviteDirect,
+  saveAgentReviewDirect,
+  saveDayRulesDirect,
+  saveMaintenanceBlocksDirect,
+  saveScheduledMessageDirect,
+  setPartnerMarkupDirect,
+  submitReviewResponseDirect,
+  submitStayReviewDirect,
+  updateReservationDirect,
+} from './sparkDirectApi';
 
 // ——— Users / profiles ———
 export async function getUserProfile(uid) {
@@ -433,8 +461,7 @@ export function watchWorkspaceReservations({ role, profileId, onChange, onError 
 }
 
 export async function createCloudReservation(reservation) {
-  const createReservation = httpsCallable(functions, 'createReservation');
-  const response = await createReservation({
+  const data = await createReservationDirect({
     listingId: reservation.listing,
     guestId: reservation.guest,
     guestName: reservation.offlineGuestName || '',
@@ -445,14 +472,12 @@ export async function createCloudReservation(reservation) {
     offlineBooking: Boolean(reservation.offlineBooking),
     request: reservation.request || '',
     guestCount: reservation.guestCount || 1,
-    // A booking made through a partner agent names the offer; the server prices it, never trusting a markup from here.
     partnerOfferId: reservation.partnerOfferId || undefined,
   });
-  return reservationFromData(response.data.id, response.data.reservation);
+  return reservationFromData(data.id, data.reservation);
 }
 
 export async function updateCloudReservation(reservation, previous = {}) {
-  const updateReservation = httpsCallable(functions, 'updateReservation');
   const allowedFields = [
     'tasks',
     'clientAction',
@@ -466,13 +491,12 @@ export async function updateCloudReservation(reservation, previous = {}) {
     .filter((field) => JSON.stringify(previous[field]) !== JSON.stringify(reservation[field]))
     .map((field) => [field, reservation[field]]));
   if (!Object.keys(changes).length) return;
-  await updateReservation({ reservationId: reservation.id, changes });
+  await updateReservationDirect(reservation.id, changes);
 }
 
 export async function decideCloudReservation(reservationId, decision) {
-  const decideReservation = httpsCallable(functions, 'decideReservation');
-  const response = await decideReservation({ reservationId, decision });
-  return reservationFromData(response.data.id, response.data.reservation);
+  const data = await decideReservationDirect(reservationId, decision);
+  return reservationFromData(data.id, data.reservation);
 }
 
 export async function uploadImage(path, blob, contentType) {
@@ -698,15 +722,10 @@ export async function markConversationRead(conversationId, readerRole) {
   });
 }
 
-// ——— Owner <-> agent management links (changed only by Cloud Functions) ———
-async function callLinkFunction(name, payload) {
-  const response = await httpsCallable(functions, name)(payload);
-  return response.data || {};
-}
-
-export const requestAgentManagementCloud = ({ agentId, listingIds, message }) => callLinkFunction('requestAgentManagement', { agentId, listingIds, message });
-export const cancelAgentLinkCloud = (linkId) => callLinkFunction('cancelAgentLink', { linkId });
-export const respondToAgentLinkCloud = (linkId, accept) => callLinkFunction('respondToAgentLink', { linkId, accept });
+// ——— Owner <-> agent management links (direct Firestore on Spark) ———
+export const requestAgentManagementCloud = ({ agentId, listingIds, message }) => requestAgentManagementDirect({ agentId, listingIds, message });
+export const cancelAgentLinkCloud = (linkId) => cancelAgentLinkDirect(linkId);
+export const respondToAgentLinkCloud = (linkId, accept) => respondToAgentLinkDirect(linkId, accept);
 
 /**
  * Other people's profiles for the directories owners and agents browse, from publicProfiles (name, place, photo; never
@@ -729,30 +748,44 @@ export async function listAccountsByRole(role) {
   });
 }
 
-// ——— Field-worker invites and team links (changed only by Cloud Functions) ———
-export const createFieldInviteCloud = ({ label, roleTitle }) => callLinkFunction('createFieldInvite', { label, roleTitle });
-export const revokeFieldInviteCloud = (inviteId) => callLinkFunction('revokeFieldInvite', { inviteId });
-export const getFieldInviteCloud = (token) => callLinkFunction('getFieldInvite', { token });
-export const acceptFieldInviteCloud = (token) => callLinkFunction('acceptFieldInvite', { token });
-export const removeFieldLinkCloud = (linkId) => callLinkFunction('removeFieldLink', { linkId });
+// ——— Field-worker invites and team links (direct Firestore on Spark) ———
+export const createFieldInviteCloud = ({ label, roleTitle }) => createFieldInviteDirect({ label, roleTitle });
+export const revokeFieldInviteCloud = (inviteId) => revokeFieldInviteDirect(inviteId);
+export const getFieldInviteCloud = (token) => getFieldInviteDirect(token);
+export const acceptFieldInviteCloud = (token) => acceptFieldInviteDirect(token);
+export const removeFieldLinkCloud = (linkId) => removeFieldLinkDirect(linkId);
 
-// ——— Day rules, maintenance blocks and the calendar guests see (read and written only by Cloud Functions) ———
-export const getListingCalendarsCloud = async (listingIds) => (await callLinkFunction('getListingCalendars', { listingIds })).calendars || {};
-export const saveDayRulesCloud = ({ listingId, set, remove }) => callLinkFunction('saveDayRules', { listingId, set, remove });
-export const saveMaintenanceBlocksCloud = ({ listingId, set, remove }) => callLinkFunction('saveMaintenanceBlocks', { listingId, set, remove });
+// ——— Day rules and maintenance blocks (direct Firestore on Spark) ———
+export const getListingCalendarsCloud = (listingIds) => getListingCalendarsDirect(listingIds);
+export const saveDayRulesCloud = ({ listingId, set, remove }) => saveDayRulesDirect({ listingId, set, remove });
+export const saveMaintenanceBlocksCloud = ({ listingId, set, remove }) => saveMaintenanceBlocksDirect({ listingId, set, remove });
 
-// ——— Partner agents (offers are changed only by Cloud Functions) ———
-export const requestPartnershipCloud = (listingId) => callLinkFunction('requestPartnership', { listingId });
-export const answerPartnershipCloud = ({ offerId, approve, maxMarkup }) => callLinkFunction('answerPartnership', { offerId, approve, maxMarkup });
-export const setPartnerMarkupCloud = ({ offerId, percent }) => callLinkFunction('setPartnerMarkup', { offerId, percent });
-export const changePartnershipCloud = ({ offerId, action }) => callLinkFunction('changePartnership', { offerId, action });
+// ——— Partner agents (direct Firestore on Spark) ———
+export const requestPartnershipCloud = (listingId) => requestPartnershipDirect(listingId);
+export const answerPartnershipCloud = ({ offerId, approve, maxMarkup }) => answerPartnershipDirect({ offerId, approve, maxMarkup });
+export const setPartnerMarkupCloud = ({ offerId, percent }) => setPartnerMarkupDirect({ offerId, percent });
+export const changePartnershipCloud = ({ offerId, action }) => changePartnershipDirect({ offerId, action });
 
-// ——— Account deletion (handled server-side by Cloud Function) ———
-export const deleteMyAccountCloud = () => callLinkFunction('deleteMyAccount', {});
+// ——— Account deletion (direct client Auth delete on Spark) ———
+export const deleteMyAccountCloud = () => deleteMyAccountDirect();
 
-// ——— Stage 3: Reviews (server-verified by Cloud Functions) ———
-export const submitStayReviewCloud = ({ reservationId, rating, comment }) => callLinkFunction('submitStayReview', { reservationId, rating, comment });
-export const submitReviewResponseCloud = ({ reviewId, text }) => callLinkFunction('submitReviewResponse', { reviewId, text });
-export const saveAgentReviewCloud = ({ agentId, rating, text }) => callLinkFunction('saveAgentReview', { agentId, rating, text });
-export const deleteAgentReviewCloud = (reviewId) => callLinkFunction('deleteAgentReview', { reviewId });
-export const replyToAgentReviewCloud = ({ reviewId, text }) => callLinkFunction('replyToAgentReview', { reviewId, text });
+// ——— Reviews (direct Firestore on Spark) ———
+export const submitStayReviewCloud = ({ reservationId, rating, comment }) => submitStayReviewDirect({ reservationId, rating, comment });
+export const submitReviewResponseCloud = ({ reviewId, text }) => submitReviewResponseDirect({ reviewId, text });
+export const saveAgentReviewCloud = ({ agentId, rating, text }) => saveAgentReviewDirect({ agentId, rating, text });
+export const deleteAgentReviewCloud = (reviewId) => deleteAgentReviewDirect(reviewId);
+export const replyToAgentReviewCloud = ({ reviewId, text }) => replyToAgentReviewDirect({ reviewId, text });
+
+// ——— Scheduled & automatic messages (direct Firestore on Spark) ———
+export const saveScheduledMessage = saveScheduledMessageDirect;
+export const deleteScheduledMessage = deleteScheduledMessageDirect;
+export function watchScheduledMessages({ role, uid, profileId, onChange, onError }) {
+  const field = role === 'owner' ? 'ownerId' : 'agentId';
+  const queries = [
+    query(collection(db, COLLECTIONS.scheduledMessages), where('createdByUid', '==', uid)),
+  ];
+  if (profileId) {
+    queries.push(query(collection(db, COLLECTIONS.scheduledMessages), where(field, '==', profileId)));
+  }
+  return watchMany(queries, { subscribe: onSnapshot, map: (entry) => ({ id: entry.id, ...entry.data }) }, onChange, onError);
+}

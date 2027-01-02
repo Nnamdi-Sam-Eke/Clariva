@@ -64,4 +64,11 @@ export const COLLECTIONS = {
   agentReviews: 'agentReviews',
   auditHistory: 'auditHistory',
   userSettings: 'userSettings',
+  dayRules: 'dayRules',
+  agentLinks: 'agentLinks',
+  invites: 'invites',
+  fieldLinks: 'fieldLinks',
+  partnerOffers: 'partnerOffers',
+  sharedCatalogues: 'sharedCatalogues',
+  scheduledMessages: 'scheduledMessages',
 };

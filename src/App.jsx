@@ -32,6 +32,7 @@ const ClientViews = lazy(() => import('./views/ClientViews'));
 const FieldViews = lazy(() => import('./views/FieldViews'));
 import ProfileView from './views/ProfileView';
 import SharedCataloguePage from './components/SharedCataloguePage';
+import ScheduledMessagesView from './components/ScheduledMessagesView';
 import { createInitialConversations, isConversationArray } from './state/conversations';
 import { isRecordArray, usePersistentState } from './state/persistence';
 import {
@@ -139,7 +140,15 @@ import {
   saveAgentReviewCloud,
   deleteAgentReviewCloud,
   replyToAgentReviewCloud,
+  saveScheduledMessage,
+  deleteScheduledMessage,
+  watchScheduledMessages,
 } from './lib/firestoreApi';
+import {
+  findDueDeliveries,
+  isScheduledArray,
+  renderScheduledTemplate,
+} from './lib/scheduledMessages';
 import { createFirestoreAdapter } from './lib/cloudAdapter';
 import { useSyncedCollection, useSyncedUserSetting } from './state/cloudStore';
 import { useServerCalendars } from './state/serverCalendars';
@@ -315,6 +324,7 @@ function App() {
   const [sharedCatalogueError, setSharedCatalogueError] = useState('');
   const [deleteConfirmTarget, setDeleteConfirmTarget] = useState(null);
   const [deletingListing, setDeletingListing] = useState(false);
+  const [scheduledMessages, setScheduledMessages] = usePersistentState('clariva.scheduled-messages.v1', [], isScheduledArray);
 
   const [ownerTasks, setOwnerTasks] = useState(() => {
     try {
@@ -4760,6 +4770,266 @@ function App() {
     updateNotice, replyNotice, markNoticesRead, downloadICal, fieldListings,
   };
 
+  // ——— Automatic & scheduled messages (Owners, Agents, Sub-agents) ———
+  useEffect(() => {
+    if (!cloudWorkspaceEnabled || !authSession?.user?.uid) return undefined;
+    if (!['owner', 'agent', 'subagent'].includes(currentRole)) return undefined;
+    const profileId = currentRole === 'owner' ? currentOwner : currentAgent;
+    const unsub = watchScheduledMessages({
+      role: currentRole,
+      uid: authSession.user.uid,
+      profileId,
+      onChange: (rows) => setScheduledMessages(rows),
+      onError: (err) => console.warn('Scheduled messages sync warning:', err?.code || err?.message),
+    });
+    return unsub;
+  }, [authSession?.user?.uid, cloudWorkspaceEnabled, currentAgent, currentOwner, currentRole, setScheduledMessages]);
+
+  const deliverSingleScheduledItem = (delivery) => {
+    const createdAt = new Date().toISOString();
+    const { schedule, targetType, recipientId, listingId, renderedBody } = delivery;
+    const listing = listingId ? listingById(listingId) : null;
+    const senderName = currentRole === 'owner'
+      ? (ownerByIdFull(currentOwner)?.name || 'Owner')
+      : (currentAgentRecord?.name || agentByIdFull(currentAgent)?.name || 'Agent');
+
+    if (targetType === 'guest' && recipientId) {
+      const convId = `${recipientId}:${listing?.agentId || currentAgent || 'team'}`;
+      setConversations((prev) => {
+        const idx = prev.findIndex((c) => c.guest === recipientId && (!listingId || c.listingId === listingId || !c.listingId));
+        const msg = {
+          id: `sched-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          sender: 'agent',
+          text: renderedBody,
+          createdAt,
+          status: 'sent',
+          scheduledTitle: schedule.title,
+        };
+        if (idx >= 0) {
+          return prev.map((c, i) => (i === idx
+            ? { ...c, messages: [...(c.messages || []), msg], lastMessage: renderedBody, unreadGuest: (Number(c.unreadGuest) || 0) + 1, updatedAt: createdAt }
+            : c));
+        }
+        return [
+          ...prev,
+          {
+            id: convId,
+            guest: recipientId,
+            agentId: listing?.agentId || currentAgent || '',
+            listingId: listingId || '',
+            messages: [msg],
+            lastMessage: renderedBody,
+            unreadAgent: 0,
+            unreadGuest: 1,
+            updatedAt: createdAt,
+          },
+        ];
+      });
+      notify({
+        category: 'messages',
+        title: schedule.title || `Message from ${senderName}`,
+        body: renderedBody.slice(0, 140),
+        recipients: [{ role: 'client', id: recipientId, view: 'client-messages' }],
+      });
+      return true;
+    }
+
+    if (targetType === 'agent' || targetType === 'owner') {
+      const targets = recipientId
+        ? [recipientId]
+        : (targetType === 'agent'
+          ? [...new Set(listings.filter((l) => l.ownerId === (schedule.ownerId || currentOwner) && l.agentId).map((l) => l.agentId))]
+          : [...new Set(listings.filter((l) => l.agentId === (schedule.agentId || currentAgent) && l.ownerId).map((l) => l.ownerId))]);
+      const finalTargets = targets.length ? targets : (recipientId ? [recipientId] : []);
+      if (!finalTargets.length) return false;
+
+      setNotices((prev) => [
+        ...prev,
+        ...finalTargets.map((tid) => ({
+          id: nextNoticeId(),
+          ownerId: targetType === 'owner' ? tid : (schedule.ownerId || currentOwner),
+          agentId: targetType === 'agent' ? tid : (schedule.agentId || currentAgent),
+          date: createdAt.slice(0, 10),
+          createdAt,
+          text: renderedBody,
+          requestType: 'general',
+          listingId: listingId || null,
+          fromRole: currentRole === 'owner' ? 'owner' : 'agent',
+          kind: 'scheduled',
+          status: 'open',
+          readByAgent: targetType !== 'agent',
+          urgent: false,
+          replies: [],
+        })),
+      ]);
+      notify({
+        category: 'messages',
+        title: schedule.title || `Scheduled message from ${senderName}`,
+        body: renderedBody.slice(0, 140),
+        recipients: finalTargets.map((tid) => ({
+          role: targetType,
+          id: tid,
+          view: targetType === 'owner' ? 'owner-notices' : 'agent-notices',
+        })),
+      });
+      return true;
+    }
+    return false;
+  };
+
+  const runDueScheduledMessages = ({ announce = false } = {}) => {
+    const due = findDueDeliveries({
+      schedules: scheduledMessages,
+      reservations,
+      listings,
+      guests: allGuests,
+      owners: allOwners,
+      agents: allAgents,
+      now: new Date(),
+    });
+    if (!due.length) {
+      if (announce) setStatusMessage('No scheduled messages are due right now.');
+      return 0;
+    }
+    const updatesById = new Map();
+    let deliveredCount = 0;
+    due.forEach((delivery) => {
+      if (!deliverSingleScheduledItem(delivery)) return;
+      deliveredCount += 1;
+      const entry = updatesById.get(delivery.schedule.id) || {
+        sentKeys: new Set(delivery.schedule.sentKeys || []),
+        sentDelta: 0,
+        complete: false,
+      };
+      entry.sentKeys.add(delivery.deliveryKey);
+      entry.sentDelta += 1;
+      if (delivery.completeSchedule) entry.complete = true;
+      updatesById.set(delivery.schedule.id, entry);
+    });
+    if (updatesById.size) {
+      const nowIso = new Date().toISOString();
+      setScheduledMessages((prev) => prev.map((item) => {
+        const patch = updatesById.get(item.id);
+        if (!patch) return item;
+        const nextItem = {
+          ...item,
+          sentKeys: [...patch.sentKeys],
+          sentCount: (Number(item.sentCount) || 0) + patch.sentDelta,
+          lastSentAt: nowIso,
+          status: patch.complete ? 'sent' : item.status,
+          updatedAt: nowIso,
+        };
+        if (cloudWorkspaceEnabled && authSession?.user?.uid) {
+          saveScheduledMessage(nextItem).catch(() => {});
+        }
+        return nextItem;
+      }));
+    }
+    if (announce && deliveredCount) {
+      setStatusMessage(`Sent ${deliveredCount} due scheduled ${deliveredCount === 1 ? 'message' : 'messages'}.`);
+    }
+    return deliveredCount;
+  };
+
+  useEffect(() => {
+    if (!['owner', 'agent', 'subagent'].includes(currentRole)) return undefined;
+    const timer = window.setInterval(() => {
+      runDueScheduledMessages({ announce: false });
+    }, 60000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentRole, scheduledMessages, reservations, listings]);
+
+  const handleSaveScheduledMessage = (draft) => {
+    const nowIso = new Date().toISOString();
+    const isEditing = Boolean(draft.id);
+    const existing = isEditing ? scheduledMessages.find((item) => item.id === draft.id) : null;
+    const record = {
+      ...(existing || {}),
+      ...draft,
+      id: draft.id || `SCH-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      createdByUid: existing?.createdByUid || authSession?.user?.uid || '',
+      senderRole: existing?.senderRole || (isOperatingAsSubagent ? 'subagent' : currentRole),
+      ownerId: currentRole === 'owner' ? currentOwner : (existing?.ownerId || listingById(draft.listingId)?.ownerId || ''),
+      agentId: currentRole === 'agent' ? currentAgent : (existing?.agentId || listingById(draft.listingId)?.agentId || ''),
+      status: existing?.status === 'paused' ? 'paused' : 'active',
+      sentKeys: existing?.sentKeys || [],
+      sentCount: existing?.sentCount || 0,
+      createdAt: existing?.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+    setScheduledMessages((prev) => (isEditing ? prev.map((item) => (item.id === record.id ? record : item)) : [record, ...prev]));
+    if (cloudWorkspaceEnabled && authSession?.user?.uid) {
+      saveScheduledMessage(record).catch((err) => setStatusMessage(err?.message || 'Could not sync scheduled message.'));
+    }
+    setStatusMessage(isEditing ? `Updated “${record.title}”.` : `Scheduled “${record.title}”.`);
+  };
+
+  const toggleScheduledMessageStatus = (scheduleId) => {
+    const target = scheduledMessages.find((item) => item.id === scheduleId);
+    if (!target) return;
+    const nextStatus = target.status === 'paused' ? 'active' : 'paused';
+    const nextItem = { ...target, status: nextStatus, updatedAt: new Date().toISOString() };
+    setScheduledMessages((prev) => prev.map((item) => (item.id === scheduleId ? nextItem : item)));
+    if (cloudWorkspaceEnabled && authSession?.user?.uid) {
+      saveScheduledMessage(nextItem).catch(() => {});
+    }
+    setStatusMessage(nextStatus === 'paused' ? `Paused “${target.title}”.` : `Resumed “${target.title}”.`);
+  };
+
+  const handleDeleteScheduledMessage = (scheduleId) => {
+    setScheduledMessages((prev) => prev.filter((item) => item.id !== scheduleId));
+    if (cloudWorkspaceEnabled && authSession?.user?.uid) {
+      deleteScheduledMessage(scheduleId).catch(() => {});
+    }
+    setStatusMessage('Scheduled message deleted.');
+  };
+
+  const sendScheduledMessageNow = (schedule) => {
+    const listing = schedule.listingId ? listingById(schedule.listingId) : null;
+    const recipient = schedule.audience === 'guest'
+      ? allGuests.find((g) => g.id === schedule.recipientId)
+      : schedule.audience === 'owner'
+        ? allOwners.find((o) => o.id === schedule.recipientId)
+        : allAgents.find((a) => a.id === schedule.recipientId);
+    const renderedBody = renderScheduledTemplate(schedule.body, {
+      guestName: recipient?.name || 'Guest',
+      ownerName: recipient?.name || 'Owner',
+      agentName: recipient?.name || 'Agent',
+      listingName: listing?.name || 'your property',
+      checkInTime: listing?.guestGuide?.checkIn || '14:00',
+      checkOutTime: listing?.guestGuide?.checkOut || '11:00',
+      wifiName: listing?.guestGuide?.wifiName || '',
+      wifiPassword: listing?.guestGuide?.wifiPassword || '',
+      instructions: listing?.guestGuide?.instructions || '',
+    });
+    const ok = deliverSingleScheduledItem({
+      schedule,
+      targetType: schedule.audience,
+      recipientId: schedule.recipientId || (schedule.audience === 'guest' ? allGuests[0]?.id || '' : ''),
+      listingId: schedule.listingId || '',
+      renderedBody,
+    });
+    if (!ok) {
+      setStatusMessage('Choose a specific recipient or link an owner/agent before sending.');
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const nextItem = {
+      ...schedule,
+      sentCount: (Number(schedule.sentCount) || 0) + 1,
+      lastSentAt: nowIso,
+      status: schedule.trigger === 'one_time' ? 'sent' : schedule.status,
+      sentKeys: schedule.trigger === 'one_time' ? [...new Set([...(schedule.sentKeys || []), `one_time:${schedule.id}`])] : (schedule.sentKeys || []),
+      updatedAt: nowIso,
+    };
+    setScheduledMessages((prev) => prev.map((item) => (item.id === schedule.id ? nextItem : item)));
+    if (cloudWorkspaceEnabled && authSession?.user?.uid) {
+      saveScheduledMessage(nextItem).catch(() => {});
+    }
+    setStatusMessage(`Sent “${schedule.title}” now.`);
+  };
+
   const renderActivePage = () => {
     if (cloudWorkspaceEnabled && !workspaceReady) {
       return <div className="view active" role="status">Loading your workspace data from the cloud…</div>;
@@ -4774,13 +5044,50 @@ function App() {
 
     if (currentRole === 'agent') {
       if (activeView === 'dashboard') return <DashboardView openListingEditor={openListingEditor} go={go} openGuest={openGuest} openReservation={openReservation} pendingRequests={pendingAgentRequests} listings={agentListings} reservations={reservationsForRole} conversationThreads={conversationThreads} guestById={guestById} listingById={listingById} greetingName={currentAgentRecord?.name || agentByIdFull(currentAgent)?.name || 'there'} isOperatingAsSubagent={isOperatingAsSubagent} />;
-      if (activeView === 'calendar') return <CalendarView mode="agent" listings={agentVisibleListings} reservations={calendarReservations} describeBar={describeCalendarBar} onOpenBar={openCalendarBar} startDate={calendarStart} onChangeStartDate={setCalendarStart} onOpenMaintenance={startMaintenanceBlock} ownerById={ownerByIdFull} agentById={agentByIdFull} onExportICal={exportCalendar} readOnlyListingIds={agentVisibleListings.filter((listing) => listing.agentId !== currentAgent).map((listing) => listing.id)} dayRules={dayRules} canEditDays={canEditDays} onDayRuleAction={applyDayRule} onRemoveDayRule={removeDayRule} onImportIcal={importIcalBlocks} />;
+      if (activeView === 'calendar') return <CalendarView mode="agent" listings={agentVisibleListings} reservations={calendarReservations} maintenanceBlocks={maintenanceBlocks} describeBar={describeCalendarBar} onOpenBar={openCalendarBar} startDate={calendarStart} onChangeStartDate={setCalendarStart} onOpenMaintenance={startMaintenanceBlock} ownerById={ownerByIdFull} agentById={agentByIdFull} onExportICal={exportCalendar} readOnlyListingIds={agentVisibleListings.filter((listing) => listing.agentId !== currentAgent).map((listing) => listing.id)} dayRules={dayRules} canEditDays={canEditDays} onDayRuleAction={applyDayRule} onRemoveDayRule={removeDayRule} onImportIcal={importIcalBlocks} />;
+      if (activeView === 'agent-scheduled') {
+        const mySchedules = scheduledMessages.filter((item) => item.agentId === currentAgent || item.senderRole === 'agent' || item.senderRole === 'subagent');
+        return (
+          <ScheduledMessagesView
+            role="agent"
+            isSubagent={isOperatingAsSubagent}
+            listings={agentListings}
+            guests={allGuests}
+            owners={allOwners}
+            agents={allAgents.filter((a) => a.id !== currentAgent)}
+            schedules={mySchedules}
+            onSaveSchedule={handleSaveScheduledMessage}
+            onToggleStatus={toggleScheduledMessageStatus}
+            onDeleteSchedule={handleDeleteScheduledMessage}
+            onSendNow={sendScheduledMessageNow}
+            onRunDue={() => runDueScheduledMessages({ announce: true })}
+          />
+        );
+      }
       return <AgentViews view={activeView} context={viewContext} />;
     }
 
 
     if (currentRole === 'owner') {
-      if (activeView === 'owner-calendar') return <CalendarView mode="owner" listings={ownerListings} reservations={calendarReservations} describeBar={describeCalendarBar} onOpenBar={openCalendarBar} startDate={calendarStart} onChangeStartDate={setCalendarStart} onOpenMaintenance={startMaintenanceBlock} ownerById={ownerByIdFull} agentById={agentByIdFull} onExportICal={exportCalendar} dayRules={dayRules} canEditDays={canEditDays} onDayRuleAction={applyDayRule} onRemoveDayRule={removeDayRule} onImportIcal={importIcalBlocks} />;
+      if (activeView === 'owner-calendar') return <CalendarView mode="owner" listings={ownerListings} reservations={calendarReservations} maintenanceBlocks={maintenanceBlocks} describeBar={describeCalendarBar} onOpenBar={openCalendarBar} startDate={calendarStart} onChangeStartDate={setCalendarStart} onOpenMaintenance={startMaintenanceBlock} ownerById={ownerByIdFull} agentById={agentByIdFull} onExportICal={exportCalendar} dayRules={dayRules} canEditDays={canEditDays} onDayRuleAction={applyDayRule} onRemoveDayRule={removeDayRule} onImportIcal={importIcalBlocks} />;
+      if (activeView === 'owner-scheduled') {
+        const mySchedules = scheduledMessages.filter((item) => item.ownerId === currentOwner || item.senderRole === 'owner');
+        return (
+          <ScheduledMessagesView
+            role="owner"
+            listings={ownerListings}
+            guests={allGuests}
+            owners={allOwners}
+            agents={allAgents}
+            schedules={mySchedules}
+            onSaveSchedule={handleSaveScheduledMessage}
+            onToggleStatus={toggleScheduledMessageStatus}
+            onDeleteSchedule={handleDeleteScheduledMessage}
+            onSendNow={sendScheduledMessageNow}
+            onRunDue={() => runDueScheduledMessages({ announce: true })}
+          />
+        );
+      }
       return <OwnerViews view={activeView} context={viewContext} />;
     }
 

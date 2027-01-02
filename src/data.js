@@ -138,6 +138,7 @@ export const NAV_CONFIG = {
     { label: 'Owners', items: [
       { view: 'agent-notices', icon: 'msg', text: 'Notices' },
       { view: 'agent-field-replies', icon: 'msg', text: 'On-site replies' },
+      { view: 'agent-scheduled', icon: 'cal', text: 'Scheduled' },
       { view: 'agent-owner-hub', icon: 'user', text: 'Owner Hub' },
       { view: 'agent-field-team', icon: 'user', text: 'Field team' },
       { view: 'partner-listings', icon: 'tag', text: 'Partner listings' },
@@ -168,6 +169,7 @@ export const NAV_CONFIG = {
     { label: 'Messages', items: [
       { view: 'owner-onsite-chat', icon: 'msg', text: 'On-site chat' },
       { view: 'owner-notices', icon: 'msg', text: 'Notices' },
+      { view: 'owner-scheduled', icon: 'cal', text: 'Scheduled' },
       { view: 'owner-job-updates', icon: 'check', text: 'Job updates' },
     ] },
     { label: 'System', items: [

@@ -282,7 +282,7 @@ service cloud.firestore {
       );
     }
 
-    // ——— Reservations (mutations handled exclusively by Cloud Functions) ———
+    // ——— Reservations (direct Spark writes, strictly scoped by owner/agent/partner/client) ———
     match /reservations/{reservationId} {
       allow read: if verified() && (
         (isOwner() && resource.data.ownerId == ownerProfileId())
@@ -292,7 +292,44 @@ service cloud.firestore {
         ))
         || (isClient() && resource.data.guestId == guestProfileId())
       );
-      allow create, update, delete: if false;
+      allow create: if verified()
+        && validDate(request.resource.data['in'])
+        && validDate(request.resource.data['out'])
+        && request.resource.data['out'] > request.resource.data['in']
+        && request.resource.data.status in ['pending', 'confirmed', 'declined', 'cancelled']
+        && request.resource.data.listingId is string
+        && (
+          (isClient()
+            && request.resource.data.guestId == guestProfileId()
+            && request.resource.data.status in ['pending', 'confirmed'])
+          || (isOwner()
+            && request.resource.data.ownerId == ownerProfileId()
+            && ownsListing(request.resource.data.listingId))
+          || ((isAgent() || isSubagent()) && (
+            request.resource.data.get('agentId', '') == agentProfileId()
+            || request.resource.data.get('partnerAgentId', '') == agentProfileId()
+          ))
+        );
+      allow update: if verified()
+        && request.resource.data.listingId == resource.data.listingId
+        && request.resource.data.get('ownerId', '') == resource.data.get('ownerId', '')
+        && request.resource.data.get('guestId', '') == resource.data.get('guestId', '')
+        && validDate(request.resource.data['in'])
+        && validDate(request.resource.data['out'])
+        && request.resource.data['out'] > request.resource.data['in']
+        && request.resource.data.status in ['pending', 'confirmed', 'declined', 'cancelled']
+        && (
+          (isOwner() && resource.data.ownerId == ownerProfileId())
+          || ((isAgent() || isSubagent()) && (
+            resource.data.get('agentId', '') == agentProfileId()
+            || resource.data.get('partnerAgentId', '') == agentProfileId()
+          ))
+          || (isClient()
+            && resource.data.guestId == guestProfileId()
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'clientAction', 'updatedAt'])
+            && request.resource.data.status in [resource.data.status, 'cancelled'])
+        );
+      allow delete: if false;
     }
 
     // ——— Owner/agent notices (server emits notifications via trigger) ———
@@ -330,12 +367,17 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // ——— Unified bell notifications (server-created; user may mark read / clear) ———
+    // ——— Unified bell notifications (direct Spark writes; recipient-scoped read/update/delete) ———
     match /notifications/{notificationId} {
       allow read: if verified()
         && resource.data.recipientRole == role()
         && resource.data.recipientId == ownProfileId();
-      allow create: if false;
+      allow create: if verified()
+        && request.resource.data.recipientRole in ['owner', 'agent', 'subagent', 'client', 'field']
+        && request.resource.data.recipientId is string
+        && request.resource.data.recipientId.size() > 0
+        && request.resource.data.title is string
+        && request.resource.data.title.size() <= 240;
       allow update: if verified()
         && resource.data.recipientRole == role()
         && resource.data.recipientId == ownProfileId()
@@ -345,50 +387,77 @@ service cloud.firestore {
         && resource.data.recipientId == ownProfileId();
     }
 
-    // ——— Guest booking update feed (server-created & immutable except read flag) ———
+    // ——— Guest booking update feed (immutable except read flag) ———
     match /clientNotifications/{notificationId} {
       allow read: if verified() && isClient() && resource.data.guest == guestProfileId();
+      allow create: if verified()
+        && (isOwner() || isAgent() || isSubagent())
+        && request.resource.data.guest is string
+        && request.resource.data.guest.size() > 0;
       allow update: if verified() && isClient()
         && resource.data.guest == guestProfileId()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
-      allow create, delete: if false;
+      allow delete: if false;
     }
 
-    // ——— Server-verified stay reviews & host replies (Stage 3) ———
+    // ——— Stay reviews, host replies & owner-to-agent reviews ———
     match /reviews/{reviewId} {
       allow read: if verified() && (
         (isOwner() && resource.data.ownerId == ownerProfileId())
-        || (isAgent() && resource.data.agentId == agentProfileId())
+        || ((isAgent() || isSubagent()) && resource.data.agentId == agentProfileId())
         || (isClient() && (resource.data.get('published', false) == true || resource.data.guest == guestProfileId()))
       );
-      allow create: if false;
+      allow create: if verified() && isClient()
+        && request.resource.data.guest == guestProfileId()
+        && request.resource.data.rating is number
+        && request.resource.data.rating >= 1 && request.resource.data.rating <= 5;
       allow update, delete: if false;
     }
 
     match /reviewResponses/{responseId} {
       allow read: if verified() && (
         (isOwner() && resource.data.ownerId == ownerProfileId())
-        || (isAgent() && resource.data.agentId == agentProfileId())
+        || ((isAgent() || isSubagent()) && resource.data.agentId == agentProfileId())
         || (isClient() && resource.data.get('published', false) == true)
       );
-      allow create: if false;
+      allow create: if verified()
+        && request.resource.data.text is string
+        && request.resource.data.text.size() >= 1 && request.resource.data.text.size() <= 1000
+        && (
+          (isOwner() && request.resource.data.ownerId == ownerProfileId())
+          || ((isAgent() || isSubagent()) && request.resource.data.agentId == agentProfileId())
+        );
       allow update, delete: if false;
     }
 
     match /agentReviews/{reviewId} {
-      allow read: if verified() && (isOwner() || (isAgent() && resource.data.agentId == agentProfileId()));
-      allow create: if false;
-      allow update, delete: if false;
+      allow read: if verified() && (isOwner() || ((isAgent() || isSubagent()) && resource.data.agentId == agentProfileId()));
+      allow create: if verified() && isOwner()
+        && request.resource.data.ownerId == ownerProfileId()
+        && request.resource.data.rating is number
+        && request.resource.data.rating >= 1 && request.resource.data.rating <= 5;
+      allow update: if verified() && (
+        (isOwner() && resource.data.ownerId == ownerProfileId()
+          && request.resource.data.ownerId == resource.data.ownerId
+          && request.resource.data.agentId == resource.data.agentId
+          && request.resource.data.rating is number
+          && request.resource.data.rating >= 1 && request.resource.data.rating <= 5)
+        || ((isAgent() || isSubagent()) && resource.data.agentId == agentProfileId()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reply', 'repliedAt', 'updatedAt']))
+      );
+      allow delete: if verified() && isOwner() && resource.data.ownerId == ownerProfileId();
     }
 
-    // ——— Immutable audit log (Stage 3; server-written only) ———
+    // ——— Immutable audit log (append-only, scoped to signed-in actor) ———
     match /auditHistory/{auditId} {
       allow read: if verified() && (
         (resource.data.actorRole == role() && resource.data.actorId == ownProfileId())
         || (isOwner() && resource.data.ownerId == ownerProfileId())
-        || (isAgent() && resource.data.agentId == agentProfileId())
+        || ((isAgent() || isSubagent()) && resource.data.agentId == agentProfileId())
       );
-      allow create: if false;
+      allow create: if verified()
+        && request.resource.data.actorRole == role()
+        && request.resource.data.actorId == ownProfileId();
       allow update, delete: if false;
     }
 
@@ -466,51 +535,165 @@ service cloud.firestore {
         && request.resource.data.linkedOwnerId == ownerProfileId();
     }
 
-    // ——— Collections owned exclusively by Cloud Functions (read-only for authorized clients) ———
+    // ——— Owner <-> agent management links (direct Spark writes) ———
     match /agentLinks/{linkId} {
       allow read: if verified() && (
         (isOwner() && resource.data.ownerId == ownerProfileId())
-        || (isAgent() && resource.data.agentId == agentProfileId())
+        || ((isAgent() || isSubagent()) && resource.data.agentId == agentProfileId())
       );
-      allow write: if false;
+      allow create: if verified() && isOwner()
+        && request.resource.data.ownerId == ownerProfileId()
+        && request.resource.data.agentId is string
+        && request.resource.data.listingIds is list
+        && request.resource.data.status == 'pending';
+      allow update: if verified()
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.agentId == resource.data.agentId
+        && (
+          (isOwner() && resource.data.ownerId == ownerProfileId()
+            && request.resource.data.status in ['ended', 'cancelled'])
+          || ((isAgent() || isSubagent()) && resource.data.agentId == agentProfileId()
+            && resource.data.status == 'pending'
+            && request.resource.data.status in ['accepted', 'declined', 'active'])
+        );
+      allow delete: if false;
     }
 
     match /invites/{inviteId} {
-      allow read: if verified()
+      allow get: if signedIn();
+      allow list: if verified()
         && resource.data.inviterRole == role()
         && resource.data.inviterId == ownProfileId();
-      allow write: if false;
+      allow create: if verified()
+        && (isOwner() || isAgent() || isSubagent())
+        && request.resource.data.inviterRole == role()
+        && request.resource.data.inviterId == ownProfileId()
+        && request.resource.data.status == 'pending';
+      allow update: if verified() && (
+        (resource.data.inviterRole == role()
+          && resource.data.inviterId == ownProfileId()
+          && request.resource.data.status == 'revoked')
+        || (isField()
+          && resource.data.status == 'pending'
+          && request.resource.data.status == 'accepted'
+          && request.resource.data.acceptedByUid == uid())
+      );
+      allow delete: if false;
     }
 
     match /fieldLinks/{linkId} {
       allow read: if verified() && (
-        ((isOwner() || isAgent())
+        ((isOwner() || isAgent() || isSubagent())
           && resource.data.principalRole == role()
           && resource.data.principalId == ownProfileId())
         || (isField() && resource.data.staffId == fieldProfileId())
       );
-      allow write: if false;
+      allow create: if verified() && (
+        (isField() && request.resource.data.staffId == fieldProfileId())
+        || ((isOwner() || isAgent() || isSubagent())
+          && request.resource.data.principalRole == role()
+          && request.resource.data.principalId == ownProfileId())
+      );
+      allow update, delete: if verified() && (
+        ((isOwner() || isAgent() || isSubagent())
+          && resource.data.principalRole == role()
+          && resource.data.principalId == ownProfileId())
+        || (isField() && resource.data.staffId == fieldProfileId())
+      );
     }
 
     match /partnerOffers/{offerId} {
       allow read: if verified() && (
         resource.data.status == 'active'
         || (isOwner() && resource.data.ownerId == ownerProfileId())
-        || (isAgent() && resource.data.agentId == agentProfileId())
+        || ((isAgent() || isSubagent()) && resource.data.agentId == agentProfileId())
       );
-      allow write: if false;
+      allow create: if verified() && (isAgent() || isSubagent())
+        && request.resource.data.agentId == agentProfileId()
+        && request.resource.data.status == 'pending';
+      allow update: if verified()
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.agentId == resource.data.agentId
+        && request.resource.data.listingId == resource.data.listingId
+        && (
+          (isOwner() && resource.data.ownerId == ownerProfileId())
+          || ((isAgent() || isSubagent()) && resource.data.agentId == agentProfileId())
+        );
+      allow delete: if false;
+    }
+
+    // ——— Day rules & maintenance blocks (direct Spark writes, scoped by listing ownership) ———
+    match /dayRules/{ruleId} {
+      allow read: if verified() && (
+        (isOwner() && resource.data.get('ownerId', '') == ownerProfileId())
+        || ((isAgent() || isSubagent()) && resource.data.get('agentId', '') == agentProfileId())
+        || (isClient() && resource.data.get('published', false) == true)
+      );
+      allow create: if verified()
+        && request.resource.data.listing is string
+        && validDate(request.resource.data['in'])
+        && validDate(request.resource.data['out'])
+        && request.resource.data['out'] > request.resource.data['in']
+        && (
+          (isOwner() && ownsListing(request.resource.data.listing))
+          || ((isAgent() || isSubagent()) && managesListing(request.resource.data.listing))
+        );
+      allow update, delete: if verified() && (
+        (isOwner() && (resource.data.get('ownerId', '') == ownerProfileId() || ownsListing(resource.data.listing)))
+        || ((isAgent() || isSubagent()) && (resource.data.get('agentId', '') == agentProfileId() || managesListing(resource.data.listing)))
+      );
+    }
+
+    match /maintenanceBlocks/{blockId} {
+      allow read: if verified() && (
+        (isOwner() && resource.data.get('ownerId', '') == ownerProfileId())
+        || ((isAgent() || isSubagent()) && resource.data.get('agentId', '') == agentProfileId())
+      );
+      allow create: if verified()
+        && request.resource.data.listing is string
+        && validDate(request.resource.data['in'])
+        && validDate(request.resource.data['out'])
+        && request.resource.data['out'] > request.resource.data['in']
+        && (
+          (isOwner() && ownsListing(request.resource.data.listing))
+          || ((isAgent() || isSubagent()) && managesListing(request.resource.data.listing))
+        );
+      allow update, delete: if verified() && (
+        (isOwner() && (resource.data.get('ownerId', '') == ownerProfileId() || ownsListing(resource.data.listing)))
+        || ((isAgent() || isSubagent()) && (resource.data.get('agentId', '') == agentProfileId() || managesListing(resource.data.listing)))
+      );
+    }
+
+    // ——— Automatic & scheduled messages (owners, agents, and sub-agents) ———
+    match /scheduledMessages/{scheduleId} {
+      allow read: if verified() && (
+        resource.data.createdByUid == uid()
+        || (isOwner() && resource.data.get('ownerId', '') == ownerProfileId())
+        || ((isAgent() || isSubagent()) && resource.data.get('agentId', '') == agentProfileId())
+      );
+      allow create: if verified()
+        && (isOwner() || isAgent() || isSubagent())
+        && request.resource.data.createdByUid == uid()
+        && request.resource.data.senderRole in ['owner', 'agent', 'subagent']
+        && request.resource.data.body is string
+        && request.resource.data.body.size() >= 1
+        && request.resource.data.body.size() <= 2000;
+      allow update: if verified() && (
+        resource.data.createdByUid == uid()
+        || (isOwner() && resource.data.get('ownerId', '') == ownerProfileId())
+      )
+        && request.resource.data.createdByUid == resource.data.createdByUid
+        && request.resource.data.body is string
+        && request.resource.data.body.size() >= 1
+        && request.resource.data.body.size() <= 2000;
+      allow delete: if verified() && (
+        resource.data.createdByUid == uid()
+        || (isOwner() && resource.data.get('ownerId', '') == ownerProfileId())
+      );
     }
 
     // ——— Server-only / closed collections ———
     match /fieldTasks/{taskId} {
-      allow read, write: if false;
-    }
-
-    match /dayRules/{ruleId} {
-      allow read, write: if false;
-    }
-
-    match /maintenanceBlocks/{blockId} {
       allow read, write: if false;
     }
 

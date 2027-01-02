@@ -1,0 +1,629 @@
+/**
+ * Direct Firestore implementations of Clariva's core workflows so the app runs
+ * 100% on the Firebase Spark (free) plan with no Cloud Functions required.
+ * Security is enforced by firestore.rules.
+ */
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import { deleteUser } from 'firebase/auth';
+import { auth, db } from './firebase';
+import { COLLECTIONS } from './collections';
+
+const nowIso = () => new Date().toISOString();
+const randomToken = (len = 24) => {
+  const bytes = new Uint8Array(len);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < len; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('').slice(0, len);
+};
+
+async function requireActor() {
+  const user = auth.currentUser;
+  if (!user?.uid) throw new Error('Please sign in first.');
+  const snap = await getDoc(doc(db, COLLECTIONS.users, user.uid));
+  const data = snap.exists() ? snap.data() : {};
+  const role = data.role || 'client';
+  const profileId = role === 'owner'
+    ? (data.ownerProfileId || user.uid)
+    : role === 'agent' || role === 'subagent'
+      ? (data.agentProfileId || user.uid)
+      : role === 'client'
+        ? (data.guestProfileId || user.uid)
+        : (data.fieldProfileId || user.uid);
+  return { uid: user.uid, role, profileId, name: data.name || user.displayName || 'User' };
+}
+
+async function createBellNotification({ recipientRole, recipientId, category, title, body, view = '' }) {
+  if (!recipientRole || !recipientId || !title) return;
+  try {
+    await addDoc(collection(db, COLLECTIONS.notifications), {
+      recipientRole,
+      recipientId,
+      category: category || 'general',
+      title: String(title).slice(0, 240),
+      body: String(body || '').slice(0, 600),
+      view,
+      read: false,
+      createdAt: nowIso(),
+    });
+  } catch {
+    // Non-blocking best-effort notification on Spark.
+  }
+}
+
+function nightsBetween(checkIn, checkOut) {
+  const a = Date.parse(`${checkIn}T00:00:00Z`);
+  const b = Date.parse(`${checkOut}T00:00:00Z`);
+  if (!Number.isFinite(a) || !Number.isFinite(b) || b <= a) return 0;
+  return Math.round((b - a) / 86400000);
+}
+
+// ——— Reservations ———
+export async function createReservationDirect(payload) {
+  const actor = await requireActor();
+  const listingId = String(payload.listingId || payload.listing || '').trim();
+  if (!listingId) throw new Error('Choose a property first.');
+  const listingSnap = await getDoc(doc(db, COLLECTIONS.listings, listingId));
+  if (!listingSnap.exists()) throw new Error('This listing is no longer available.');
+  const listing = { id: listingSnap.id, ...listingSnap.data() };
+
+  const checkIn = String(payload.in || '').trim();
+  const checkOut = String(payload.out || '').trim();
+  const nights = nightsBetween(checkIn, checkOut);
+  if (nights <= 0) throw new Error('Check-out must be after check-in.');
+
+  let partnerAgentId = '';
+  let markupPercent = 0;
+  if (payload.partnerOfferId) {
+    const offerSnap = await getDoc(doc(db, COLLECTIONS.partnerOffers, payload.partnerOfferId));
+    if (offerSnap.exists() && offerSnap.data().status === 'active') {
+      partnerAgentId = offerSnap.data().agentId || '';
+      markupPercent = Number(offerSnap.data().markupPercent) || 0;
+    }
+  }
+
+  const baseRate = Number(listing.rate) || 0;
+  const effectiveRate = markupPercent > 0 ? Math.round(baseRate * (1 + markupPercent / 100)) : baseRate;
+  const cleaningFee = Number(listing.cleaningFee) || 0;
+  const totalAmount = effectiveRate * nights + cleaningFee;
+  const isInstant = Boolean(listing.instantBook) && !payload.offlineBooking;
+  const status = payload.offlineBooking
+    ? 'confirmed'
+    : (['pending', 'confirmed'].includes(payload.status) ? payload.status : (isInstant ? 'confirmed' : 'pending'));
+
+  const reservationDoc = {
+    listingId,
+    ownerId: listing.ownerId || '',
+    agentId: listing.agentId || (actor.role === 'agent' || actor.role === 'subagent' ? actor.profileId : ''),
+    partnerAgentId,
+    partnerOfferId: payload.partnerOfferId || '',
+    guestId: payload.guestId || (actor.role === 'client' ? actor.profileId : ''),
+    offlineBooking: Boolean(payload.offlineBooking),
+    offlineGuestName: String(payload.guestName || '').trim().slice(0, 120),
+    in: checkIn,
+    out: checkOut,
+    nights,
+    guestCount: Math.max(1, Number(payload.guestCount) || 1),
+    channel: String(payload.channel || (payload.offlineBooking ? 'Offline' : 'Clariva')).slice(0, 60),
+    status,
+    request: String(payload.request || '').trim().slice(0, 1000),
+    currency: listing.currency || 'NGN',
+    baseRate,
+    markupPercent,
+    rate: effectiveRate,
+    cleaningFee,
+    paid: 0,
+    totalAmount,
+    paidStatus: 'pending',
+    dateReserved: nowIso().slice(0, 10),
+    tasks: [],
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  const ref = await addDoc(collection(db, COLLECTIONS.reservations), reservationDoc);
+
+  if (listing.agentId && !payload.offlineBooking) {
+    createBellNotification({
+      recipientRole: 'agent',
+      recipientId: listing.agentId,
+      category: 'bookings',
+      title: `New booking ${status === 'confirmed' ? 'confirmed' : 'request'} · ${listing.name}`,
+      body: `${checkIn} → ${checkOut}`,
+      view: 'reservations',
+    });
+  }
+  if (listing.ownerId && !payload.offlineBooking) {
+    createBellNotification({
+      recipientRole: 'owner',
+      recipientId: listing.ownerId,
+      category: 'bookings',
+      title: `New booking ${status === 'confirmed' ? 'confirmed' : 'request'} · ${listing.name}`,
+      body: `${checkIn} → ${checkOut}`,
+      view: 'owner-reservations',
+    });
+  }
+
+  return { id: ref.id, reservation: { ...reservationDoc, createdAt: nowIso(), updatedAt: nowIso() } };
+}
+
+export async function updateReservationDirect(reservationId, changes = {}) {
+  const actor = await requireActor();
+  const ref = doc(db, COLLECTIONS.reservations, reservationId);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) throw new Error('Reservation not found.');
+  const current = snap.data();
+
+  const allowed = actor.role === 'client'
+    ? ['status', 'clientAction']
+    : ['tasks', 'clientAction', 'in', 'out', 'status', 'paid', 'paidStatus'];
+  const patch = {};
+  allowed.forEach((key) => {
+    if (key in changes) patch[key] = changes[key];
+  });
+  if (patch.in || patch.out) {
+    const nextIn = patch.in || current.in;
+    const nextOut = patch.out || current.out;
+    if (nightsBetween(nextIn, nextOut) <= 0) throw new Error('Check-out must be after check-in.');
+  }
+  patch.updatedAt = serverTimestamp();
+  await updateDoc(ref, patch);
+  return { id: reservationId, reservation: { ...current, ...patch, updatedAt: nowIso() } };
+}
+
+export async function decideReservationDirect(reservationId, decision) {
+  await requireActor();
+  const status = decision === 'approve' || decision === 'confirm' || decision === 'confirmed'
+    ? 'confirmed'
+    : decision === 'decline' || decision === 'declined'
+      ? 'declined'
+      : 'cancelled';
+  const ref = doc(db, COLLECTIONS.reservations, reservationId);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) throw new Error('Reservation not found.');
+  const current = snap.data();
+  await updateDoc(ref, { status, updatedAt: serverTimestamp() });
+
+  if (current.guestId) {
+    try {
+      await addDoc(collection(db, COLLECTIONS.clientNotifications), {
+        guest: current.guestId,
+        listingId: current.listingId || '',
+        reservationId,
+        title: `Booking ${status}`,
+        body: `Your stay (${current.in} → ${current.out}) has been ${status}.`,
+        read: false,
+        createdAt: nowIso(),
+      });
+    } catch {
+      // Best-effort client update feed.
+    }
+    createBellNotification({
+      recipientRole: 'client',
+      recipientId: current.guestId,
+      category: 'bookings',
+      title: `Your booking was ${status}`,
+      body: `${current.in} → ${current.out}`,
+      view: 'client-booking',
+    });
+  }
+
+  return { id: reservationId, reservation: { ...current, status, updatedAt: nowIso() } };
+}
+
+// ——— Day rules & maintenance blocks ———
+export async function getListingCalendarsDirect(listingIds = []) {
+  const actor = await requireActor();
+  const calendars = {};
+  const unique = [...new Set(listingIds.filter(Boolean))];
+  if (!unique.length) return calendars;
+
+  const isManager = actor.role === 'owner' || actor.role === 'agent' || actor.role === 'subagent';
+  const roleField = actor.role === 'owner' ? 'ownerId' : 'agentId';
+
+  for (let i = 0; i < unique.length; i += 10) {
+    const chunk = unique.slice(i, i + 10);
+    chunk.forEach((id) => {
+      calendars[id] = { manage: isManager, rules: [], maintenance: [], reserved: [] };
+    });
+
+    const ruleQuery = isManager
+      ? query(collection(db, COLLECTIONS.dayRules), where('listing', 'in', chunk), where(roleField, '==', actor.profileId))
+      : query(collection(db, COLLECTIONS.dayRules), where('listing', 'in', chunk), where('published', '==', true));
+    // eslint-disable-next-line no-await-in-loop
+    const rulesSnap = await getDocs(ruleQuery).catch(() => ({ docs: [] }));
+    rulesSnap.docs.forEach((d) => {
+      const data = { id: d.id, ...d.data() };
+      if (calendars[data.listing]) calendars[data.listing].rules.push(data);
+    });
+
+    if (isManager) {
+      const maintQuery = query(
+        collection(db, COLLECTIONS.maintenanceBlocks),
+        where('listing', 'in', chunk),
+        where(roleField, '==', actor.profileId),
+      );
+      // eslint-disable-next-line no-await-in-loop
+      const maintSnap = await getDocs(maintQuery).catch(() => ({ docs: [] }));
+      maintSnap.docs.forEach((d) => {
+        const data = { id: d.id, ...d.data() };
+        if (calendars[data.listing]) calendars[data.listing].maintenance.push(data);
+      });
+    }
+  }
+  return calendars;
+}
+
+async function saveCalendarCollectionDirect(collectionName, { listingId, set = [], remove = [] }) {
+  await requireActor();
+  const listingSnap = await getDoc(doc(db, COLLECTIONS.listings, listingId));
+  const listing = listingSnap.exists() ? listingSnap.data() : {};
+  const batch = writeBatch(db);
+  set.forEach((entry) => {
+    const id = entry.id || `${collectionName}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    batch.set(doc(db, collectionName, id), {
+      ...entry,
+      id,
+      listing: listingId,
+      ownerId: listing.ownerId || '',
+      agentId: listing.agentId || '',
+      published: Boolean(listing.published),
+      updatedAt: nowIso(),
+    }, { merge: true });
+  });
+  remove.forEach((id) => {
+    batch.delete(doc(db, collectionName, id));
+  });
+  await batch.commit();
+  return { ok: true };
+}
+
+export const saveDayRulesDirect = (payload) => saveCalendarCollectionDirect(COLLECTIONS.dayRules, payload);
+export const saveMaintenanceBlocksDirect = (payload) => saveCalendarCollectionDirect(COLLECTIONS.maintenanceBlocks, payload);
+
+// ——— Owner <-> agent management links ———
+export async function requestAgentManagementDirect({ agentId, listingIds, message = '' }) {
+  const actor = await requireActor();
+  if (actor.role !== 'owner') throw new Error('Only owners can request agent management.');
+  const ids = [...new Set((listingIds || []).filter(Boolean))];
+  if (!agentId || !ids.length) throw new Error('Choose an agent and at least one property.');
+  const docData = {
+    ownerId: actor.profileId,
+    agentId,
+    listingIds: ids,
+    message: String(message || '').trim().slice(0, 600),
+    status: 'pending',
+    createdAt: nowIso(),
+    respondedAt: null,
+  };
+  const ref = await addDoc(collection(db, COLLECTIONS.agentLinks), docData);
+  createBellNotification({
+    recipientRole: 'agent',
+    recipientId: agentId,
+    category: 'team',
+    title: 'New management request',
+    body: `${actor.name} asked you to manage ${ids.length} ${ids.length === 1 ? 'property' : 'properties'}.`,
+    view: 'agent-owner-hub',
+  });
+  return { id: ref.id, link: { id: ref.id, ...docData } };
+}
+
+export async function cancelAgentLinkDirect(linkId) {
+  await requireActor();
+  await updateDoc(doc(db, COLLECTIONS.agentLinks, linkId), {
+    status: 'cancelled',
+    respondedAt: nowIso(),
+  });
+  return { ok: true };
+}
+
+export async function respondToAgentLinkDirect(linkId, accept) {
+  const actor = await requireActor();
+  const linkRef = doc(db, COLLECTIONS.agentLinks, linkId);
+  const snap = await getDoc(linkRef);
+  if (!snap.exists()) throw new Error('Management request not found.');
+  const link = snap.data();
+  const nextStatus = accept ? 'active' : 'declined';
+  await updateDoc(linkRef, { status: nextStatus, respondedAt: nowIso() });
+
+  if (accept && Array.isArray(link.listingIds)) {
+    const batch = writeBatch(db);
+    link.listingIds.forEach((listingId) => {
+      batch.set(doc(db, COLLECTIONS.listings, listingId), { agentId: actor.profileId, updatedAt: serverTimestamp() }, { merge: true });
+    });
+    await batch.commit();
+  }
+  createBellNotification({
+    recipientRole: 'owner',
+    recipientId: link.ownerId,
+    category: 'team',
+    title: accept ? 'Agent accepted management request' : 'Agent declined management request',
+    body: `${actor.name} ${accept ? 'accepted' : 'declined'} your request.`,
+    view: 'owner-agent-hub',
+  });
+  return { ok: true, status: nextStatus };
+}
+
+// ——— Field-worker invites & team links ———
+export async function createFieldInviteDirect({ label = '', roleTitle = 'On-site staff' }) {
+  const actor = await requireActor();
+  const token = randomToken(24);
+  const inviteData = {
+    token,
+    inviterRole: actor.role,
+    inviterId: actor.profileId,
+    inviterName: actor.name,
+    label: String(label || '').trim().slice(0, 80),
+    roleTitle: String(roleTitle || 'On-site staff').trim().slice(0, 80),
+    status: 'pending',
+    createdAt: nowIso(),
+  };
+  await setDoc(doc(db, COLLECTIONS.invites, token), inviteData);
+  return { id: token, ...inviteData };
+}
+
+export async function revokeFieldInviteDirect(inviteId) {
+  await requireActor();
+  await updateDoc(doc(db, COLLECTIONS.invites, inviteId), { status: 'revoked', revokedAt: nowIso() });
+  return { ok: true };
+}
+
+export async function getFieldInviteDirect(token) {
+  const snap = await getDoc(doc(db, COLLECTIONS.invites, String(token || '').trim()));
+  if (!snap.exists()) return { invite: null };
+  return { invite: { id: snap.id, ...snap.data() } };
+}
+
+export async function acceptFieldInviteDirect(token) {
+  const actor = await requireActor();
+  if (actor.role !== 'field') throw new Error('Sign in with an on-site worker account to accept this invite.');
+  const inviteRef = doc(db, COLLECTIONS.invites, String(token || '').trim());
+  const snap = await getDoc(inviteRef);
+  if (!snap.exists()) throw new Error('This invite link is invalid.');
+  const invite = snap.data();
+  if (invite.status !== 'pending') throw new Error('This invite has already been used or cancelled.');
+
+  await updateDoc(inviteRef, { status: 'accepted', acceptedByUid: actor.uid, acceptedAt: nowIso() });
+  const linkData = {
+    principalRole: invite.inviterRole,
+    principalId: invite.inviterId,
+    staffId: actor.profileId,
+    staffUid: actor.uid,
+    staffName: actor.name,
+    roleTitle: invite.roleTitle || 'On-site staff',
+    createdAt: nowIso(),
+  };
+  const linkRef = await addDoc(collection(db, COLLECTIONS.fieldLinks), linkData);
+  createBellNotification({
+    recipientRole: invite.inviterRole,
+    recipientId: invite.inviterId,
+    category: 'team',
+    title: `${actor.name} joined your on-site team`,
+    body: invite.roleTitle || 'On-site staff',
+    view: invite.inviterRole === 'owner' ? 'owner-field-team' : 'agent-field-team',
+  });
+  return { ok: true, linkId: linkRef.id, link: { id: linkRef.id, ...linkData } };
+}
+
+export async function removeFieldLinkDirect(linkId) {
+  await requireActor();
+  await deleteDoc(doc(db, COLLECTIONS.fieldLinks, linkId));
+  return { ok: true, released: 0 };
+}
+
+// ——— Partner agent offers ———
+export async function requestPartnershipDirect(listingId) {
+  const actor = await requireActor();
+  const listingSnap = await getDoc(doc(db, COLLECTIONS.listings, listingId));
+  if (!listingSnap.exists()) throw new Error('Listing not found.');
+  const listing = listingSnap.data();
+  if (!listing.partnerOpen) throw new Error('This listing is not open to partner agents.');
+  const offerData = {
+    listingId,
+    ownerId: listing.ownerId || '',
+    agentId: actor.profileId,
+    agentName: actor.name,
+    status: 'pending',
+    markupPercent: 0,
+    maxMarkup: 0,
+    createdAt: nowIso(),
+  };
+  const ref = await addDoc(collection(db, COLLECTIONS.partnerOffers), offerData);
+  if (listing.ownerId) {
+    createBellNotification({
+      recipientRole: 'owner',
+      recipientId: listing.ownerId,
+      category: 'team',
+      title: 'New partner agent request',
+      body: `${actor.name} asked to list ${listing.name}.`,
+      view: 'owner-partners',
+    });
+  }
+  return { id: ref.id, offer: { id: ref.id, ...offerData } };
+}
+
+export async function answerPartnershipDirect({ offerId, approve, maxMarkup = 15 }) {
+  await requireActor();
+  const ref = doc(db, COLLECTIONS.partnerOffers, offerId);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) throw new Error('Partner request not found.');
+  const offer = snap.data();
+  const nextStatus = approve ? 'approved' : 'declined';
+  const clampedMax = Math.max(0, Math.min(100, Number(maxMarkup) || 0));
+  await updateDoc(ref, { status: nextStatus, maxMarkup: approve ? clampedMax : 0, respondedAt: nowIso() });
+  createBellNotification({
+    recipientRole: 'agent',
+    recipientId: offer.agentId,
+    category: 'team',
+    title: approve ? 'Partner request approved' : 'Partner request declined',
+    body: approve ? `Set your markup (up to ${clampedMax}%) to go live.` : 'Your request was declined by the owner.',
+    view: 'partner-listings',
+  });
+  return { ok: true, status: nextStatus };
+}
+
+export async function setPartnerMarkupDirect({ offerId, percent }) {
+  await requireActor();
+  const ref = doc(db, COLLECTIONS.partnerOffers, offerId);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) throw new Error('Partner offer not found.');
+  const offer = snap.data();
+  const value = Number(percent);
+  if (!Number.isFinite(value) || value < 0 || value > Number(offer.maxMarkup || 100)) {
+    throw new Error(`The owner allows up to ${offer.maxMarkup || 100}%.`);
+  }
+  await updateDoc(ref, { markupPercent: value, status: 'active', updatedAt: nowIso() });
+  return { ok: true, markupPercent: value };
+}
+
+export async function changePartnershipDirect({ offerId, action }) {
+  await requireActor();
+  const statusMap = { pause: 'paused', resume: 'active', end: 'ended', revoke: 'ended' };
+  const status = statusMap[action];
+  if (!status) throw new Error('Unsupported partnership action.');
+  await updateDoc(doc(db, COLLECTIONS.partnerOffers, offerId), { status, updatedAt: nowIso() });
+  return { ok: true, status };
+}
+
+// ——— Stay & agent reviews ———
+export async function submitStayReviewDirect({ reservationId, rating, comment = '' }) {
+  const actor = await requireActor();
+  const resSnap = await getDoc(doc(db, COLLECTIONS.reservations, reservationId));
+  if (!resSnap.exists()) throw new Error('Reservation not found.');
+  const stay = resSnap.data();
+  const stars = Math.round(Number(rating));
+  if (!Number.isFinite(stars) || stars < 1 || stars > 5) throw new Error('Choose a rating between 1 and 5.');
+  const reviewData = {
+    reservationId,
+    listing: stay.listingId,
+    listingId: stay.listingId,
+    ownerId: stay.ownerId || '',
+    agentId: stay.agentId || '',
+    guest: actor.profileId,
+    guestName: actor.name,
+    rating: stars,
+    comment: String(comment || '').trim().slice(0, 1000),
+    published: true,
+    createdAt: nowIso(),
+  };
+  const ref = await addDoc(collection(db, COLLECTIONS.reviews), reviewData);
+  return { id: ref.id, review: { id: ref.id, ...reviewData } };
+}
+
+export async function submitReviewResponseDirect({ reviewId, text }) {
+  const actor = await requireActor();
+  const reviewSnap = await getDoc(doc(db, COLLECTIONS.reviews, reviewId));
+  if (!reviewSnap.exists()) throw new Error('Review not found.');
+  const review = reviewSnap.data();
+  const clean = String(text || '').trim().slice(0, 1000);
+  if (!clean) throw new Error('Enter a response.');
+  const responseData = {
+    reviewId,
+    listingId: review.listingId || review.listing || '',
+    ownerId: review.ownerId || '',
+    agentId: review.agentId || '',
+    authorRole: actor.role,
+    authorName: actor.name,
+    text: clean,
+    published: true,
+    createdAt: nowIso(),
+  };
+  const ref = await addDoc(collection(db, COLLECTIONS.reviewResponses), responseData);
+  return { id: ref.id, response: { id: ref.id, ...responseData } };
+}
+
+export async function saveAgentReviewDirect({ agentId, rating, text = '' }) {
+  const actor = await requireActor();
+  const stars = Math.round(Number(rating));
+  if (!Number.isFinite(stars) || stars < 1 || stars > 5) throw new Error('Choose a rating between 1 and 5.');
+  const existingSnap = await getDocs(
+    query(
+      collection(db, COLLECTIONS.agentReviews),
+      where('ownerId', '==', actor.profileId),
+      where('agentId', '==', agentId),
+    ),
+  );
+  if (!existingSnap.empty) {
+    const existing = existingSnap.docs[0];
+    await updateDoc(existing.ref, {
+      rating: stars,
+      text: String(text || '').trim().slice(0, 1000),
+      updatedAt: nowIso(),
+    });
+    return { id: existing.id, updated: true };
+  }
+  const ref = await addDoc(collection(db, COLLECTIONS.agentReviews), {
+    ownerId: actor.profileId,
+    ownerName: actor.name,
+    agentId,
+    rating: stars,
+    text: String(text || '').trim().slice(0, 1000),
+    createdAt: nowIso(),
+  });
+  return { id: ref.id, updated: false };
+}
+
+export async function deleteAgentReviewDirect(reviewId) {
+  await requireActor();
+  await deleteDoc(doc(db, COLLECTIONS.agentReviews, reviewId));
+  return { ok: true };
+}
+
+export async function replyToAgentReviewDirect({ reviewId, text }) {
+  await requireActor();
+  const clean = String(text || '').trim().slice(0, 1000);
+  if (!clean) throw new Error('Enter a reply.');
+  await updateDoc(doc(db, COLLECTIONS.agentReviews, reviewId), {
+    reply: clean,
+    repliedAt: nowIso(),
+    updatedAt: nowIso(),
+  });
+  return { ok: true };
+}
+
+// ——— Scheduled messages (direct Firestore persistence) ———
+export async function saveScheduledMessageDirect(record) {
+  const actor = await requireActor();
+  const id = record.id || `SCH-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const payload = {
+    ...record,
+    id,
+    createdByUid: record.createdByUid || actor.uid,
+    senderRole: record.senderRole || actor.role,
+    ownerId: record.ownerId || (actor.role === 'owner' ? actor.profileId : ''),
+    agentId: record.agentId || (actor.role === 'agent' || actor.role === 'subagent' ? actor.profileId : ''),
+    body: String(record.body || '').slice(0, 2000),
+    updatedAt: nowIso(),
+  };
+  await setDoc(doc(db, COLLECTIONS.scheduledMessages, id), payload, { merge: true });
+  return payload;
+}
+
+export async function deleteScheduledMessageDirect(scheduleId) {
+  await requireActor();
+  await deleteDoc(doc(db, COLLECTIONS.scheduledMessages, scheduleId));
+  return { ok: true };
+}
+
+// ——— Account deletion fallback on Spark ———
+export async function deleteMyAccountDirect() {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Sign in before deleting your account.');
+  await deleteUser(user);
+  return { ok: true };
+}

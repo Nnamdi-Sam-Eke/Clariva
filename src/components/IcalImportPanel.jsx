@@ -19,7 +19,7 @@ const fmt = (iso) => new Date(`${iso}T00:00:00`).toLocaleDateString('en-US', { m
  * Google...) as an .ics file. Shows exactly what will happen before anything changes.
  */
 export default function IcalImportPanel({
-  listing, rules, reservations, today, onApplyImport,
+  listing, rules, reservations, maintenanceBlocks = [], today, onApplyImport,
 }) {
   const [state, setState] = useState({ status: 'idle', error: '', fileName: '', parsed: null, plan: null, done: '' });
 
@@ -38,7 +38,7 @@ export default function IcalImportPanel({
         setState({ status: 'idle', error: parsed.error, fileName: file.name, parsed: null, plan: null, done: '' });
         return;
       }
-      const plan = planImport({ listingId: listing.id, events: parsed.events, rules, reservations, today });
+      const plan = planImport({ listingId: listing.id, events: parsed.events, rules, reservations, maintenanceBlocks, today });
       setState({ status: 'preview', error: '', fileName: file.name, parsed, plan, done: '' });
     } catch (error) {
       setState({ status: 'idle', error: error.message, fileName: file.name, parsed: null, plan: null, done: '' });

@@ -42,38 +42,52 @@ describe('firestore.rules stays narrow', () => {
     const stayRead = block('reservations');
     expect(stayRead).toMatch(/get\('agentId', ''\) == agentProfileId\(\)/);
     expect(stayRead).toMatch(/partnerAgentId/);
-    expect(stayRead).toMatch(/allow create, update, delete: if false/);
+    expect(stayRead).toMatch(/allow delete: if false/);
   });
 
-  it('closes collections that only the server or nobody uses', () => {
-    ['fieldTasks', 'dayRules', 'maintenanceBlocks'].forEach((name) => {
-      expect(allows(name)).toEqual(['allow read, write: if false;']);
+  it('closes legacy unused collections and strictly scopes calendar overrides', () => {
+    expect(allows('fieldTasks')).toEqual(['allow read, write: if false;']);
+    ['dayRules', 'maintenanceBlocks'].forEach((name) => {
+      const text = block(name);
+      expect(text).toMatch(/ownerId/);
+      expect(text).toMatch(/agentId/);
+      expect(text).toMatch(/ownsListing/);
+      expect(text).toMatch(/managesListing/);
     });
   });
 
-  it('keeps notices, notifications, audit history and user settings strictly scoped', () => {
+  it('keeps notices, notifications, audit history, scheduled messages and user settings strictly scoped', () => {
     expect(block('notices')).toMatch(/ownerId == ownerProfileId\(\)/);
     expect(block('notices')).toMatch(/agentId == agentProfileId\(\)/);
     expect(block('notices')).toMatch(/agentId != 'all'/);
     expect(block('notifications')).toMatch(/recipientId == ownProfileId\(\)/);
-    expect(block('notifications')).toMatch(/allow create: if false;/);
+    expect(block('notifications')).toMatch(/recipientRole in/);
     expect(block('clientNotifications')).toMatch(/guest == guestProfileId\(\)/);
-    expect(block('clientNotifications')).toMatch(/allow create, delete: if false;/);
-    expect(block('auditHistory')).toMatch(/allow create: if false;/);
+    expect(block('clientNotifications')).toMatch(/allow delete: if false;/);
+    expect(block('auditHistory')).toMatch(/actorRole == role\(\)/);
     expect(block('auditHistory')).toMatch(/allow update, delete: if false/);
-    expect(block('reviews')).toMatch(/allow create: if false;/);
-    expect(block('reviewResponses')).toMatch(/allow create: if false;/);
-    expect(block('agentReviews')).toMatch(/allow create: if false;/);
+    expect(block('reviews')).toMatch(/guest == guestProfileId\(\)/);
+    expect(block('reviewResponses')).toMatch(/ownerId == ownerProfileId\(\)/);
+    expect(block('agentReviews')).toMatch(/ownerId == ownerProfileId\(\)/);
+    expect(block('scheduledMessages')).toMatch(/createdByUid == uid\(\)/);
+    expect(block('scheduledMessages')).toMatch(/senderRole in \['owner', 'agent', 'subagent'\]/);
     expect(block('userSettings')).toMatch(/allow read, write: if verified\(\) && userId == uid\(\)/);
     expect(block('pushTokens')).toMatch(/allow read, delete: if verified\(\) && userId == uid\(\)/);
     expect(rules).toMatch(/function validListingData\(data\)/);
   });
 
-  it('lets clients read but never write records that Cloud Functions own', () => {
-    ['agentLinks', 'invites', 'fieldLinks', 'partnerOffers'].forEach((name) => {
-      expect(allows(name)).toContain('allow write: if false;');
-      expect(allows(name).filter((line) => line.startsWith('allow read'))).toHaveLength(1);
-    });
+  it('strictly scopes Spark direct writes on links, invites, and partner offers', () => {
+    expect(block('agentLinks')).toMatch(/ownerId == ownerProfileId\(\)/);
+    expect(block('agentLinks')).toMatch(/agentId == agentProfileId\(\)/);
+    expect(block('agentLinks')).toMatch(/allow delete: if false;/);
+    expect(block('invites')).toMatch(/allow list: if verified\(\)/);
+    expect(block('invites')).toMatch(/inviterId == ownProfileId\(\)/);
+    expect(block('invites')).toMatch(/allow delete: if false;/);
+    expect(block('fieldLinks')).toMatch(/principalId == ownProfileId\(\)/);
+    expect(block('fieldLinks')).toMatch(/staffId == fieldProfileId\(\)/);
+    expect(block('partnerOffers')).toMatch(/ownerId == ownerProfileId\(\)/);
+    expect(block('partnerOffers')).toMatch(/agentId == agentProfileId\(\)/);
+    expect(block('partnerOffers')).toMatch(/allow delete: if false;/);
   });
 
   it('never exposes an email through public profiles', () => {

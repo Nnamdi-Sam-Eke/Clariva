@@ -391,6 +391,7 @@ export default function CalendarView({
           listing={single}
           rules={dayRules}
           reservations={reservations}
+          maintenanceBlocks={maintenanceBlocks}
           today={todayISO}
           onApplyImport={onImportIcal}
         />
